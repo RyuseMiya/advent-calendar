@@ -109,6 +109,11 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
   transform: translateY(-50%) rotate(45deg);
 }
 .back:active { background: var(--yuki-kage); }
+.ask-rule { margin-left: auto; padding: 0 16px; }
+.ask-rule::before { content: none; }
+
+.ph { display: inline-block; }
+.cut .ph, .cut .lead, .cut .line p, .cut .helper p, .cut .card-text, .cut .folk p { word-break: keep-all; }
 
 .plate { display: block; background: var(--yoru-usui); }
 .plate img { width: 100%; height: 100%; }
@@ -133,8 +138,15 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .say-wrap { position: sticky; z-index: 4; top: 6px; height: 76px; margin: 6px 12px -82px; pointer-events: none; }
 
 .say {
-  display: flex; align-items: center; justify-content: center; min-height: 74px; padding: 7px 16px;
-  background: var(--yuki); color: var(--sumi); font-size: 17px; line-height: 1.6; text-wrap: balance; clip-path: var(--kiri);
+  position: relative; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 74px; padding: 7px 16px;
+  background: var(--yuki); color: var(--sumi); font-size: 17px; line-height: 1.6; text-align: center; clip-path: var(--kiri);
+}
+
+/* 続きの文があるときのしるし */
+.say-more { pointer-events: auto; }
+.say-more::after {
+  content: ""; position: absolute; right: 14px; bottom: 12px;
+  border: 6px solid transparent; border-top: 8px solid var(--shu); border-bottom: 0;
 }
 
 .map { position: relative; flex: none; }
@@ -191,8 +203,10 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 
 .gift-art { width: 76%; max-width: 330px; max-height: 42vh; max-height: 42svh; height: auto; margin: 20px auto 0; object-fit: contain; }
 .gift-name { margin-top: 12px; text-align: center; font-size: 22px; letter-spacing: .1em; }
+.page-gift .art { max-height: 52vh; max-height: min(58svh, 100svh - 262px); }
 .letter { padding: 14px 24px 10px; }
 .letter p { padding: 5px 0; scroll-margin-bottom: 104px; }
+.letter .tale { padding: 8px 2px; }
 .letter .memo-line { margin: 8px 0; padding: 12px 18px; background: var(--yuki); color: var(--sumi); clip-path: var(--kiri); }
 
 /* ---------- ハプニング ---------- */
@@ -200,7 +214,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .scene { width: 100%; height: auto; aspect-ratio: 400 / 280; }
 
 /* 品物まで一度に見えるように、絵の高さを画面に合わせる */
-.page-event .scene { max-height: 38vh; max-height: calc(60svh - 140px); object-fit: cover; }
+.page-event .scene { max-height: 38vh; max-height: min(60svh - 140px, 100svh - 371px); object-fit: cover; object-position: 50% 20%; }
+.noted .scene { max-height: 32vh; max-height: max(110px, 93svh - 400px); }
+.page-ending .scene { max-height: 46vh; max-height: max(200px, 100svh - 312px); object-fit: cover; object-position: 50% 40%; }
 .page-event .bar { position: absolute; left: 0; right: 0; background: none; pointer-events: none; }
 .page-event .back { pointer-events: auto; }
 
@@ -210,7 +226,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 }
 .page-past .story { padding-bottom: 14px; }
 .page-past .lead:last-of-type { margin-top: 0; margin-bottom: 12px; }
-.aside { padding: 18px 24px; text-align: center; font-size: 17px; color: var(--akari); }
+.aside { padding: 18px 24px; padding: clamp(8px, 10svh - 46px, 18px) 24px; text-align: center; font-size: 17px; }
 
 .helper { display: flex; align-items: center; gap: 10px; padding: 9px 18px 0; font-size: 17px; line-height: 1.4; color: var(--akari); text-wrap: balance; }
 .helper-art { flex: none; width: 44px; height: 44px; }
@@ -288,6 +304,11 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .gifts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 14px; padding: 20px 14px 32px; }
 .gift img { width: 100%; height: auto; aspect-ratio: 1 / 1; }
 .gift span { display: block; margin-top: 6px; font-size: 17px; line-height: 1.4; }
+.gift-open { position: relative; padding-right: 22px; }
+.gift-open::after {
+  content: ""; position: absolute; right: 6px; top: .42em; width: 8px; height: 8px;
+  border-right: 3px solid var(--shu); border-top: 3px solid var(--shu); transform: rotate(45deg);
+}
 
 .folks { padding: 8px 14px 32px; }
 .folk { display: flex; gap: 14px; align-items: center; padding: 14px 0; border-bottom: 2px solid #C9BFAB; }
@@ -301,16 +322,34 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
   display: flex; align-items: flex-end; justify-content: center; background: rgba(20, 29, 44, .72);
 }
 .sheet {
-  width: 100%; max-width: 480px; max-height: 88%; overflow-y: auto; overscroll-behavior: contain;
-  padding: 18px 12px calc(16px + env(safe-area-inset-bottom)); background: var(--yuki); color: var(--sumi);
+  position: relative; width: 100%; max-width: 480px; max-height: 92%; overflow-y: auto; overscroll-behavior: contain;
+  padding: 18px 12px 0; background: var(--yuki); color: var(--sumi);
 }
 .sheet h2 { padding: 0 4px 12px; font-size: 19px; text-align: center; }
-.sheet .btn { width: 100%; margin-top: 14px; }
+.sheet-foot { position: sticky; bottom: 0; padding: 10px 0 calc(14px + env(safe-area-inset-bottom)); background: var(--yuki); }
+.sheet .btn { width: 100%; }
 .faces { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .face { display: flex; flex-direction: column; align-items: center; min-height: 96px; padding: 6px 2px 8px; border: 3px solid transparent; font-size: 16px; line-height: 1.25; }
 .face-art { flex: none; width: 60px; height: 60px; margin-bottom: 5px; object-fit: cover; }
 .face span { display: block; word-break: keep-all; }
 .face-on { border-color: var(--shu); background: #FFFCF5; }
+
+/* 遊び方 */
+.rules { margin: 0; padding: 4px 2px 0; list-style: none; }
+.rules::before { content: ""; position: absolute; left: calc(50% - 96px); top: 12px; width: 42px; height: 42px; background: var(--yoru-usui) url(img/i-0.svg) center / 86% no-repeat; clip-path: var(--kiri); }
+.rules li { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
+.rules p { flex: 1; min-width: 0; font-size: 17px; line-height: 1.5; }
+.rule-mark { flex: none; display: flex; align-items: center; justify-content: center; width: 66px; }
+.rule-mark .bang { position: static; }
+.rule-mark .plate { width: 52px; height: 52px; padding: 4px; clip-path: var(--kiri); }
+.mini { flex: none; display: flex; align-items: center; justify-content: center; width: 27px; height: 27px; border: 2px dashed #8E9BB0; color: #5F6E86; font-size: 16px; line-height: 1; }
+.rule-mark .then { flex: none; width: 12px; }
+.rule-mark .then::before { left: 0; width: 7px; height: 7px; }
+.mini-go { position: relative; width: 58px; height: 34px; background: var(--shu); clip-path: var(--kiri); }
+.mini-go::before {
+  content: ""; position: absolute; left: 22px; top: 12px; width: 9px; height: 9px;
+  border-right: 3px solid var(--yuki); border-top: 3px solid var(--yuki); transform: rotate(45deg);
+}
 
 /* ---------- 掲示板 ---------- */
 
@@ -327,3 +366,23 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .slip::before { content: ""; position: absolute; left: 50%; top: 8px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--shu); }
 .board-empty { margin-top: 24vh; text-align: center; color: var(--yuki); }
 
+
+/* ---------- 幅のせまい画面 ---------- */
+
+@media (max-width: 374px) {
+  .slot { width: 56px; height: 56px; }
+}
+
+@media (max-width: 350px) {
+  body, .btn, .say, .helper, .aside, .rules p, .pick, .memo, .gift span, .card-text, .foot > .btn-go { font-size: 16px; }
+  .tag { padding-left: 1px; padding-right: 1px; }
+  .tale { padding: 16px 18px 4px; font-size: 18px; line-height: 1.8; }
+  .letter { padding: 10px 16px 4px; }
+  .letter .tale { padding: 4px 2px; }
+  .foot { padding-left: 8px; padding-right: 8px; gap: 8px; }
+  .slot { width: 50px; height: 50px; }
+  .foot > .btn-go { padding: 6px 4px; }
+  .sheet { padding-left: 4px; padding-right: 4px; }
+  .faces { gap: 8px 2px; }
+  .face { padding-left: 0; padding-right: 0; border-width: 2px; }
+}

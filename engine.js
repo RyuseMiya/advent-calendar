@@ -105,7 +105,7 @@
   let writable = true;
 
   function blank() {
-    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {} };
+    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {} };
   }
 
   function read() {
@@ -252,10 +252,20 @@
 
   function status() {
     const marks = active();
-    if (marks.length) return W.noisy.replace("○○", placeName(marks[0].place));
+    if (marks.length) return marks[0].call || W.noisy.replace("○○", placeName(marks[0].place));
     if (days().some(d => !save.opened[d.day])) return W.boxReady;
     const last = openedDays().pop();
     return last && today() <= last.day ? W.done : W.quiet;
+  }
+
+  // その日の分が終わって、初めて地図に出たときだけ、先に見せる文のある日
+  function parting() {
+    return openedDays().find(d => d.close && !save.heard["d" + d.day] && d.happenings.every(h => save.solved[h.id]));
+  }
+
+  // 一度だけ見せる文を、見せ終わったと覚える
+  function heard(key) {
+    if (key && !save.heard[key]) change(d => { d.heard[key] = Date.now(); });
   }
 
   /* ---------- 画面の部品 ---------- */
@@ -280,6 +290,28 @@
     else n.appendChild(typeof kid === "object" ? kid : document.createTextNode(kid));
   }
 
+  const cutter = window.Intl && Intl.Segmenter ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  if (cutter) document.documentElement.classList.add("cut");
+
+  // ひと続きの文の中で、行を変えてもよい所にしるしを入れる
+  function soft(text) {
+    if (!cutter) return text;
+    let last = "";
+    return Array.from(cutter.segment(text), s => {
+      const cut = /[ぁ-ん]$/.test(last) && !/(^[おご]|[きしちひみりぎじびれせけめえげねべ])$/.test(last) && /^[^ぁ-んー、。」？！…]/.test(s.segment);
+      last = s.segment;
+      return [cut ? el("wbr") : null, last];
+    });
+  }
+
+  // 言葉の途中で行が変わらないように、読点や句点の切れ目で分けておく。\n の所では必ず行を変える
+  function phrase(text) {
+    return text.split("\n").map((line, i) => [
+      i ? el("br") : null,
+      (line.match(/[^、。]+[、。」]*/g) || []).map(x => el("span", { class: "ph" }, soft(x)))
+    ]);
+  }
+
   function button(label, fn, cls) {
     return el("button", { type: "button", class: "btn " + (cls || ""), on: { click: fn } }, label);
   }
@@ -292,16 +324,21 @@
     return picture(itemImage(id), cls);
   }
 
+  // 相棒の小さな絵と、そのとなりの文
+  function partner(text) {
+    return text ? el("div", { class: "helper" }, itemArt("aibou", "helper-art"), el("p", {}, typeof text === "string" ? soft(text) : text)) : null;
+  }
+
   function foot() {
     const n = el("div", { class: "foot" });
     for (let i = 0; i < arguments.length; i++) add(n, arguments[i]);
     return n;
   }
 
-  function bar(title, label, back) {
+  function bar(title, label, back, more) {
     return el("header", { class: "bar" },
       el("button", { type: "button", class: "back", on: { click: back } }, label),
-      title ? el("h1", {}, title) : null);
+      title ? el("h1", {}, title) : null, more);
   }
 
   function preload(list) {
@@ -342,13 +379,15 @@
     document.documentElement.classList.remove("still");
   }
 
-  function openSheet(title, body) {
+  // done があるときは、「とじる」を押すまで閉じない
+  function openSheet(title, body, done) {
+    const shut = () => { closeSheet(); if (done) done(); };
     closeSheet();
-    sheet = el("div", { class: "veil", on: { click: e => { if (e.target === sheet) closeSheet(); } } },
+    sheet = el("div", { class: "veil", on: { click: e => { if (e.target === sheet && !done) shut(); } } },
       el("div", { class: "sheet", role: "dialog", "aria-label": title },
         el("h2", {}, title),
         body,
-        button("とじる", closeSheet, "btn-plain")));
+        el("div", { class: "sheet-foot" }, button("とじる", shut, "btn-plain"))));
     document.body.appendChild(sheet);
     document.documentElement.classList.add("still");
   }
@@ -378,9 +417,13 @@
   // 地図に戻る。その間に新しい日が開いていないかも見ておく
   async function toMap() {
     if (renew()) return;
-    showMap();
+    let key = showMap();
     const got = await gather();
-    if (screen === "map" && !renew() && got) showMap();
+    if (screen === "map") {
+      if (renew()) return;
+      if (got) key = showMap();
+    }
+    heard(key);
   }
 
   /* ---------- はじめの場面 ---------- */
@@ -394,7 +437,7 @@
     };
     paint("intro",
       picture(s.image, "art"),
-      el("p", { class: "tale" }, s.text),
+      el("p", { class: "tale" }, phrase(s.text)),
       foot(button("つぎへ", next)));
   }
 
@@ -402,7 +445,11 @@
 
   function showMap() {
     const marks = active();
-    const say = el("p", { class: "say", role: "status" }, status());
+    const first = parting();
+    const words = el("span", {}, phrase(first ? first.close : status()));
+    const say = first
+      ? el("button", { type: "button", class: "say say-more", on: { click: () => tell(null) } }, words)
+      : el("p", { class: "say", role: "status" }, words);
     let chosen = null;
 
     function at(box) {
@@ -416,7 +463,9 @@
       if (chosen) chosen.classList.remove("spot-chosen");
       chosen = chosen === spot ? null : spot;
       if (chosen) chosen.classList.add("spot-chosen");
-      say.textContent = chosen ? text : status();
+      say.classList.remove("say-more");
+      words.textContent = "";
+      add(words, phrase(chosen ? text : status()));
     }
 
     const places = C.places.map(p => {
@@ -442,6 +491,7 @@
 
     marks.forEach(h => preload([h.imageBefore, h.imageAfter]));
     seen = view();
+    return first && "d" + first.day;
   }
 
   // 地図の見え方を表すしるし。変わっていなければ描き直さない
@@ -523,35 +573,49 @@
     };
   }
 
+  // かぎかっこでくくった文は、紙に書いたメモとして見せる
+  function letter(line, plain) {
+    return el("p", { class: /^「[^」]*」$/.test(line) ? "memo-line" : plain }, phrase(line));
+  }
+
   function showGift(d, fresh, back) {
-    const text = el("div", { class: "letter" });
-    const t = teller(text, d.gift.text, line => el("p", { class: line[0] === "「" ? "memo-line" : "" }, line));
+    const lines = d.gift.text;
+    if (!fresh) {
+      return paint("gift",
+        picture(d.gift.image, "gift-art", d.gift.name),
+        el("h1", { class: "gift-name" }, d.gift.name),
+        el("div", { class: "letter" }, lines.map(x => letter(x, ""))),
+        foot(button("もどる", back)));
+    }
+
+    const text = el("div", { class: "letter letter-one", role: "status" });
     const bottom = foot();
 
-    function step() {
-      const n = t.next();
-      if (!t.more()) {
-        bottom.textContent = "";
-        add(bottom, button("街へ出る", home));
-      }
-      intoView(n);
+    function show(i) {
+      text.textContent = "";
+      bottom.textContent = "";
+      add(text, letter(lines[i], "tale"));
+      add(bottom, i + 1 < lines.length ? button("つぎへ", () => show(i + 1)) : button("街へ出る", home));
     }
 
-    paint("gift",
-      picture(d.gift.image, "gift-art", fresh ? "" : d.gift.name),
-      fresh ? null : el("h1", { class: "gift-name" }, d.gift.name),
-      text, bottom);
-
-    if (fresh) {
-      add(bottom, button("つぎへ", step));
-      step();
-    } else {
-      while (t.more()) t.next();
-      add(bottom, button("もどる", back));
-    }
+    paint("gift", picture(d.gift.image, "art"), text, bottom);
+    show(0);
   }
 
   /* ---------- ハプニング ---------- */
+
+  // 遊び方。初めてのときは自分から開き、そのあとはいつでも見られる
+  function showRules(h, done) {
+    const mini = t => el("span", { class: "mini" }, t);
+    const marks = [
+      el("span", { class: "bang" }, "！"),
+      el("span", { class: "plate" }, itemArt(itemsOf(h)[0].id)),
+      [mini("一"), el("span", { class: "then" }), mini("二")],
+      el("span", { class: "mini-go" })
+    ];
+    openSheet(W.rule, el("ol", { class: "rules" }, W.rules.map((t, i) => el("li", {},
+      el("span", { class: "rule-mark", "aria-hidden": "true" }, marks[i]), el("p", {}, phrase(t))))), done);
+  }
 
   function showEvent(h) {
     const items = itemsOf(h);
@@ -561,10 +625,11 @@
     let sync = null;
 
     function begin() {
-      const help = helpFor(h, (save.tried[h.id] || []).length);
+      const count = (save.tried[h.id] || []).length;
+      const help = helpFor(h, count);
       slots = [];
       for (let i = 0; i < h.slots; i++) slots.push(help[i] || null);
-      lay(help.length > 0);
+      lay(help.length ? W.helper : count || save.heard[h.id] ? null : h.guide);
     }
 
     function put(id) {
@@ -575,8 +640,8 @@
       sync();
     }
 
-    // 品物と枠をならべる
-    function lay(helped) {
+    // 品物と枠をならべる。note は、品物の上に出す相棒からの一言
+    function lay(note) {
       const cards = items.map(it => el("button", { type: "button", class: "item", on: { click: () => put(it.id) } },
         el("span", { class: "plate" }, itemArt(it.id)), el("span", { class: "item-name" }, it.name)));
       const frames = slots.map((id, i) => el("button", {
@@ -585,10 +650,8 @@
       const go = button("やってみる", play, "btn-go");
 
       work.textContent = "";
-      add(work, [
-        helped ? el("p", { class: "helper" }, itemArt("aibou", "helper-art"), el("span", {}, W.helper)) : null,
-        el("div", { class: "items" }, cards)
-      ]);
+      work.parentNode.classList.toggle("noted", !!note);
+      add(work, [partner(note), el("div", { class: "items" }, cards)]);
       bottom.textContent = "";
       add(bottom, [
         el("div", { class: "slots" }, frames.map((f, i) => (i ? [el("span", { class: "then", "aria-hidden": "true" }), f] : f))),
@@ -620,9 +683,10 @@
     function play() {
       const order = slots.slice();
       const r = judge(h, order);
+      if (h.guide) heard(h.id);
       const list = el("div", { class: "story" });
       const t = teller(list, r.lines, line => el("div", { class: "line" },
-        el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, line.text)));
+        el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, soft(line.text))));
 
       function step() {
         const n = t.next();
@@ -651,18 +715,20 @@
       change(d => { d.solved[h.id] = { order: order, at: Date.now() }; });
       paint("ending",
         picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
-        el("p", { class: "lead" }, h.ending),
+        el("p", { class: "lead" }, phrase(h.ending)),
+        partner(h.beside && phrase(h.beside)),
         el("p", { class: "aside" }, h.meets && !known ? W.newPage.replace("○○", h.meets.name) : W.newPicture),
         foot(button("地図へ", home)));
     }
 
     paint("event",
-      bar("", "地図へ", home),
+      bar("", "地図へ", home, el("button", { type: "button", class: "back ask-rule", on: { click: () => showRules(h) } }, W.rule)),
       picture(h.imageBefore, "scene"),
-      el("p", { class: "lead" }, h.text),
+      el("p", { class: "lead" }, phrase(h.text)),
       work, bottom);
     preload([h.imageAfter]);
     begin();
+    if (!save.heard.rule) showRules(h, () => heard("rule"));
   }
 
   /* 解いたあとで読み返す */
@@ -670,10 +736,11 @@
     const r = judge(h, save.solved[h.id].order || h.answers[0].order);
     paint("past",
       picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
-      el("p", { class: "lead" }, h.text),
+      el("p", { class: "lead" }, phrase(h.text)),
       el("div", { class: "story" }, r.lines.map(line => el("div", { class: "line" },
-        el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, line.text)))),
-      el("p", { class: "lead" }, h.ending),
+        el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, soft(line.text))))),
+      el("p", { class: "lead" }, phrase(h.ending)),
+      partner(h.beside && phrase(h.beside)),
       foot(button("もどる", back)));
   }
 
@@ -745,7 +812,7 @@
           }
         }, picture(p.image)))),
         el("h2", {}, m.name),
-        last ? el("p", { class: "card-text" }, last.event.ending) : null,
+        last ? el("p", { class: "card-text" }, phrase(last.event.ending)) : null,
         el("div", { class: "row" }, el("span", { class: "row-name" }, "中身の予想"), pick),
         el("label", { class: "row" }, el("span", { class: "row-name" }, "メモ"),
           el("input", {
@@ -763,13 +830,13 @@
     if (!list.length) return el("p", { class: "empty" }, W.giftEmpty);
     return el("div", { class: "gifts" }, list.map(d => el("button", {
       type: "button", class: "gift", on: { click: () => showGift(d, false, () => showNote("gifts")) }
-    }, picture(d.gift.image), el("span", {}, d.gift.name))));
+    }, picture(d.gift.image), el("span", { class: "gift-open" }, d.gift.name))));
   }
 
   function noteTown() {
     return el("div", { class: "folks" }, C.people.map(p => el("div", { class: "folk" },
       picture(p.image, "folk-art"),
-      el("div", {}, el("h2", {}, p.name), el("p", {}, p.text)))));
+      el("div", {}, el("h2", {}, p.name), el("p", {}, soft(p.text))))));
   }
 
   /* ---------- 掲示板 ---------- */
@@ -780,7 +847,7 @@
       paint("board",
         bar("掲示板", "地図へ", home),
         el("div", { class: "board" }, lines.length
-          ? lines.map(t => el("p", { class: "slip" }, t))
+          ? lines.map(t => el("p", { class: "slip" }, phrase(t)))
           : el("p", { class: "board-empty" }, W.boardEmpty)));
     }
     draw();
@@ -796,7 +863,7 @@
 
   function showStorm() {
     paint("storm",
-      el("p", { class: "tale" }, W.storm),
+      el("p", { class: "tale" }, phrase(W.storm)),
       foot(button("もう一度見る", start)));
   }
 
@@ -816,7 +883,7 @@
     ready = true;
     const next = data[takeNext()];
     if (next && save.opened[next.day]) showGift(next, true);
-    else showMap();
+    else heard(showMap());
   }
 
   // 地図を見ている間と、画面が前に戻ったときに、街の様子を見直す
@@ -825,7 +892,7 @@
     await gather();
     if (screen !== "map" || renew() || seen === view()) return;
     const y = window.scrollY;
-    showMap();
+    heard(showMap());
     window.scrollTo(0, y);
   }
 
