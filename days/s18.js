@@ -8,6 +8,9 @@
   const STEP = 1 / 120;
   const PW = 10, PH = 11;            // 白い子の体の大きさ（見た目より少し小さい）
   const RUN = 72, JUMP = 250, FALL = 700;
+  const NEAR = 2, NEAR_AT = 4.95;    // 湯船に入るところは寄って見せる。跳ぶ前は2倍で、寄りはじめる時刻
+  const CLOSE = 3;                   // 湯につかったら、3倍まで寄る
+  const DIVE = 5.6;                  // 湯船へ跳びこむ時刻
 
   // 色は、街の絵と同じものから選ぶ
   const P = {
@@ -495,40 +498,239 @@
     return c;
   }
 
-  /* ---------- 音 ---------- */
+  /* ---------- 音 ----------
+     音ボタンを押すまでは鳴らさない。曲は、雪の夜の街を歩くような、ゆっくりめのピコピコ曲 */
+
+  const BEAT = 60 / 126 / 2;          // 8分音符1つの長さ（秒）
+  // 歌のふし。[高さ(MIDIの番号), 8分音符いくつ]。1小節は8つ。0は休み
+  const TUNE = [
+    [76, 2], [74, 1], [76, 1], [79, 2], [76, 2], [72, 2], [74, 1], [76, 1], [69, 4],
+    [69, 2], [72, 1], [74, 1], [77, 2], [76, 2], [74, 4], [71, 2], [67, 2],
+    [76, 2], [74, 1], [76, 1], [79, 2], [81, 2], [79, 2], [76, 2], [72, 1], [74, 1], [76, 2],
+    [77, 2], [76, 1], [74, 1], [71, 2], [74, 2], [72, 6], [0, 2],
+    [81, 3], [79, 1], [77, 2], [81, 2], [79, 3], [77, 1], [74, 4],
+    [76, 2], [79, 2], [76, 1], [74, 1], [71, 2], [72, 2], [76, 2], [81, 4],
+    [77, 2], [76, 1], [77, 1], [81, 2], [77, 2], [79, 4], [74, 2], [71, 2],
+    [76, 3], [74, 1], [72, 2], [74, 2], [72, 4], [67, 1], [71, 1], [74, 2]
+  ];
+  // 半小節ごとの和音
+  const HARM = "C C Am Am F F G G C C Am Am Dm G C C F F G G Em Em Am Am Dm Dm G G C C C G".split(" ");
+  const CHORD = {                     // [低い音, その5度上, 和音]
+    C: [48, 55, [60, 64, 67]], Am: [45, 52, [57, 60, 64]], F: [41, 48, [57, 60, 65]],
+    G: [43, 50, [59, 62, 67]], Dm: [50, 57, [57, 62, 65]], Em: [52, 59, [59, 64, 67]]
+  };
+  const LOOP = HARM.length * 4;       // 1回りのこま数
 
   function sounder() {
-    let ac = null, on = false;
-    function tone(f0, f1, at, len, type, vol) {
-      const t = ac.currentTime + at, o = ac.createOscillator(), g = ac.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(f0, t);
-      if (f1) o.frequency.linearRampToValueAtTime(f1, t + len);
-      g.gain.setValueAtTime(vol, t);
-      g.gain.exponentialRampToValueAtTime(.0001, t + len);
-      o.connect(g);
-      g.connect(ac.destination);
-      o.start(t);
-      o.stop(t + len + .03);
+    let ac = null, on = false, held = false, want = true;
+    let song = false, fadeEnd = 0, at = 0, pos = 0;
+    let out = null, fx = null, bgm = null, lead = null, chord = null, bass = null, drum = null, waves = null, grain = null;
+    const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+
+    // こまごとの、歌のふしの音
+    const notes = [];
+    let k = 0;
+    TUNE.forEach(n => { notes[k] = n[0] ? n : null; for (let i = 1; i < n[1]; i++) notes[k + i] = null; k += n[1]; });
+
+    function boot() {
+      const A = window.AudioContext || window.webkitAudioContext;
+      if (!A) return;
+      try { ac = new A(); build(); } catch (e) {
+        try { const r = ac && ac.close && ac.close(); if (r && r.catch) r.catch(() => {}); } catch (x) { /* そのまま */ }
+        ac = null;
+      }
     }
+
+    function build() {
+      const gain = (v, to) => { const g = ac.createGain(); g.gain.value = v; if (to) g.connect(to); return g; };
+      const squeeze = ac.createDynamicsCompressor();
+      squeeze.threshold.value = -12; squeeze.knee.value = 8; squeeze.ratio.value = 4;
+      squeeze.attack.value = .003; squeeze.release.value = .25;
+      squeeze.connect(ac.destination);
+      out = gain(0, squeeze);
+      fx = gain(.9, out);
+      bgm = gain(0, out);
+      lead = gain(1, bgm);
+      // ふしに、やまびこを少しだけ
+      const echo = ac.createDelay(1), soft = ac.createBiquadFilter(), again = gain(.3), wet = gain(.2, bgm);
+      echo.delayTime.value = BEAT * 1.5;
+      soft.type = "lowpass"; soft.frequency.value = 2400;
+      lead.connect(echo); echo.connect(soft); soft.connect(again); again.connect(echo); soft.connect(wet);
+      chord = gain(1, bgm);
+      const low = ac.createBiquadFilter();
+      low.type = "lowpass"; low.frequency.value = 1100; low.connect(bgm);
+      bass = gain(1, low);
+      drum = gain(1, bgm);
+      // 細い四角の波と、ふつうの四角の波
+      const wave = d => {
+        const n = 40, re = new Float32Array(n), im = new Float32Array(n);
+        for (let i = 1; i < n; i++) re[i] = 2 / (i * Math.PI) * Math.sin(i * Math.PI * d);
+        return ac.createPeriodicWave(re, im);
+      };
+      waves = { thin: wave(.125), mid: wave(.25) };
+      // ザッという音のもと。昔のゲーム機のように、2点ずつ同じ値にする
+      grain = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const d = grain.getChannelData(0);
+      for (let i = 0; i < d.length; i += 2) { d[i] = Math.random() < .5 ? -1 : 1; if (i + 1 < d.length) d[i + 1] = d[i]; }
+    }
+
+    // ひとつの音。f1 があれば、そこまで高さを動かす。wob でふるわせる
+    function voice(to, wave, f0, f1, t, len, vol, sus, wob) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      if (typeof wave === "string") o.type = wave; else o.setPeriodicWave(wave);
+      o.frequency.setValueAtTime(f0, t);
+      if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + len);
+      const s = sus === undefined ? .7 : sus, d = Math.min(.08, len * .4), r = Math.min(.04, len * .3);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vol, t + .005);
+      g.gain.linearRampToValueAtTime(vol * s, t + d);
+      g.gain.setValueAtTime(vol * s, t + len - r);
+      g.gain.linearRampToValueAtTime(0, t + len);
+      if (wob && len > .3) {
+        const l = ac.createOscillator(), w = ac.createGain();
+        l.frequency.value = 5.5;
+        w.gain.setValueAtTime(0, t);
+        w.gain.linearRampToValueAtTime(0, t + .2);
+        w.gain.linearRampToValueAtTime(f0 * .008, t + .4);
+        l.connect(w); w.connect(o.frequency);
+        l.start(t); l.stop(t + len + .05);
+      }
+      o.connect(g); g.connect(to);
+      o.start(t); o.stop(t + len + .05);
+    }
+
+    // ザッという音。rise があれば、だんだん大きくしてから消す
+    function hiss(to, t, len, vol, f0, f1, type, rise) {
+      const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+      s.buffer = grain; s.loop = true;
+      f.type = type || "bandpass";
+      f.frequency.setValueAtTime(f0, t);
+      if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + len);
+      if (rise) { g.gain.setValueAtTime(.001, t); g.gain.exponentialRampToValueAtTime(vol, t + rise); } else g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(.001, t + len);
+      s.connect(f); f.connect(g); g.connect(to);
+      s.start(t, Math.random() * .8); s.stop(t + len + .02);
+    }
+
+    // 曲の1こま
+    function beat(i, t) {
+      const c = CHORD[HARM[i >> 2]], q = i & 3, s = i & 7, big = i >= LOOP / 2, n = notes[i];
+      if (n) voice(lead, waves.mid, hz(n[0]), 0, t, n[1] * BEAT - .02, .15, .72, true);
+      if (q === 0 || q === 2) voice(bass, "square", hz(q ? c[1] : c[0]), 0, t, BEAT * 2 - .03, .1, .62);
+      else c[2].forEach(m => voice(chord, waves.thin, hz(m), 0, t, .1, .035, .3));
+      hiss(drum, t, .03, s % 2 ? .045 : .022, 7000, 0, "highpass");
+      if (s === 6 || (big && s === 2)) hiss(drum, t, .1, .07, 1800, 900);
+      if (big && (s === 0 || s === 4)) voice(drum, "triangle", 160, 50, t, .1, .22, .5);
+    }
+
+    function startSong() {
+      if (!ac || (song && !fadeEnd)) return;
+      const now = ac.currentTime;
+      song = true; fadeEnd = 0; pos = 0; at = now + .08;
+      bgm.gain.cancelScheduledValues(now);
+      bgm.gain.setValueAtTime(.5, now);
+    }
+
+    function stopSong(fade) {
+      if (!ac || !song) return;
+      const now = ac.currentTime;
+      fadeEnd = now + fade;
+      bgm.gain.cancelScheduledValues(now);
+      bgm.gain.setValueAtTime(bgm.gain.value, now);
+      bgm.gain.linearRampToValueAtTime(0, fadeEnd);
+    }
+
+    // 少し先までの音を、前もって並べておく
+    function tick() {
+      if (!ac || !on || held || !song) return;
+      const now = ac.currentTime;
+      if (fadeEnd && now > fadeEnd) { song = false; fadeEnd = 0; return; }
+      if (at < now) at = now + .03;
+      try { while (at < now + .15) { beat(pos, at); pos = (pos + 1) % LOOP; at += BEAT; } } catch (e) { song = false; }
+    }
+
+    function blip(kind) {
+      const t = ac.currentTime + .005, S = fx, W = waves;
+      if (kind === "jump") voice(S, W.mid, 330, 700, t, .11, .09, .8);
+      else if (kind === "get") { voice(S, W.mid, hz(79), 0, t, .07, .1, .8); voice(S, W.mid, hz(84), 0, t + .07, .12, .1, .8); }
+      else if (kind === "herb") [84, 88, 91, 96].forEach((m, i) => voice(S, W.thin, hz(m), 0, t + i * .045, .09, .085, .7));
+      else if (kind === "hit") { voice(S, "square", 320, 90, t, .24, .09, .8); hiss(S, t, .16, .12, 1400, 300, "lowpass"); }
+      else if (kind === "land") hiss(S, t, .05, .05, 900, 0, "lowpass");
+      else if (kind === "burst") hiss(S, t, .12, .06, 1400, 500);
+      else if (kind === "shake") { voice(S, W.thin, 2093, 0, t, .03, .035, .5); voice(S, W.thin, 1976, 0, t + .1, .03, .03, .5); }
+      else if (kind === "miss") { voice(S, W.mid, hz(72), 0, t, .1, .08, .8); voice(S, W.mid, hz(67), 0, t + .12, .2, .08, .8); }
+      else if (kind === "back") voice(S, "triangle", 392, 880, t, .14, .1, .8);
+      else if (kind === "log") { hiss(S, t, .08, .06, 700); voice(S, "triangle", 220, 110, t, .07, .1, .6); }
+      else if (kind === "fire") { hiss(S, t, .08, .06, 700); voice(S, "triangle", 220, 110, t, .07, .1, .6); hiss(S, t + .04, .5, .09, 300, 2600, "bandpass", .12); }
+      else if (kind === "bubble") { const f = 700 + Math.random() * 500; voice(S, "triangle", f, f * 1.5, t, .05, .035, .6); }
+      else if (kind === "plop") { voice(S, "triangle", 1500, 320, t, .11, .1, .7); hiss(S, t, .06, .03, 2500, 0, "lowpass"); }
+      else if (kind === "ready") {
+        [79, 81, 83, 86, 88, 91, 93, 95, 98].forEach((m, i) => voice(S, W.thin, hz(m), 0, t + i * .032, .09, .07, .7));
+        const c = t + .32;
+        voice(S, "triangle", hz(84), 0, c, .8, .14, .8);
+        voice(S, W.mid, hz(88), 0, c, .7, .06, .75, true);
+        voice(S, W.thin, hz(91), 0, c + .02, .66, .05, .75);
+        voice(S, W.thin, hz(96), 0, c + .04, .64, .045, .75, true);
+        hiss(S, c, .8, .03, 7000, 0, "highpass", .08);
+      }
+      else if (kind === "splash") { hiss(S, t, .5, .15, 4000, 400, "lowpass"); voice(S, W.mid, 700, 170, t, .26, .05, .7); hiss(S, t + .3, 1, .025, 2500, 0, "highpass", .3); }
+      else if (kind === "star") {
+        [88, 91, 95, 100].forEach((m, i) => voice(S, W.thin, hz(m), 0, t + i * .06, .1, .08, .7));
+        voice(S, W.thin, hz(100), 0, t + .26, .5, .06, .7, true);
+      } else if (kind === "done") {
+        [[79, 0, .11], [84, .12, .11], [88, .24, .11], [91, .36, .32], [88, .72, .12], [91, .84, .7]].forEach(n => voice(S, W.mid, hz(n[0]), 0, t + n[1], n[2], .12, .75, true));
+        [[60, 0, .34], [55, .36, .34], [60, .72, .82]].forEach(n => voice(S, "triangle", hz(n[0]), 0, t + n[1], n[2], .16, .8));
+        [76, 79, 84].forEach(m => voice(S, W.thin, hz(m), 0, t + .84, .7, .035, .7));
+      }
+    }
+
+    function session(type) {
+      try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) { /* 使えなくてもよい */ }
+    }
+
     return {
       get on() { return on; },
       set(v) {
-        on = v;
-        if (on && !ac) {
-          const A = window.AudioContext || window.webkitAudioContext;
-          if (A) try { ac = new A(); } catch (e) { ac = null; }
+        on = !!v;
+        session(on ? "playback" : "auto");
+        if (on && !ac) boot();
+        if (!ac) return;
+        const now = ac.currentTime;
+        out.gain.cancelScheduledValues(now);
+        out.gain.setValueAtTime(out.gain.value, now);
+        if (on) {
+          if (!held && ac.state !== "running") { const r = ac.resume(); if (r && r.catch) r.catch(() => {}); }
+          // 押したその場で、一度だけ鳴らしておく（鳴らないままの端末があるため）
+          const s = ac.createBufferSource();
+          s.buffer = ac.createBuffer(1, 1, ac.sampleRate);
+          s.connect(ac.destination);
+          s.start(0);
+          out.gain.linearRampToValueAtTime(2, now + .03);
+          if (want) startSong();
+        } else {
+          out.gain.linearRampToValueAtTime(0, now + .06);
+          song = false; fadeEnd = 0;
         }
-        if (on && ac && ac.state === "suspended") ac.resume();
       },
-      play(kind) {
-        if (!on || !ac) return;
-        if (kind === "jump") tone(330, 640, 0, .1, "square", .045);
-        if (kind === "get") [1047, 1319, 1568].forEach((f, i) => tone(f, 0, i * .045, .07, "triangle", .11));
-        if (kind === "hit") tone(240, 90, 0, .26, "square", .05);
-        if (kind === "done") [[659, 0, .1], [784, .1, .1], [880, .2, .1], [1047, .3, .16], [880, .48, .1], [1047, .58, .4]].forEach(n => tone(n[0], 0, n[1], n[2], "triangle", .11));
+      // 曲を流すかどうか
+      music(v) {
+        want = v;
+        if (!ac || !on) return;
+        if (v) startSong(); else stopSong(1.2);
       },
+      tick: tick,
+      hold() {
+        held = true;
+        try { if (ac && ac.state === "running") { const r = ac.suspend(); if (r && r.catch) r.catch(() => {}); } } catch (e) { /* そのまま */ }
+      },
+      free() {
+        held = false;
+        try { if (ac && on) { const r = ac.resume(); if (r && r.catch) r.catch(() => {}); } } catch (e) { /* そのまま */ }
+      },
+      play(kind) { if (on && ac && !held) try { blip(kind); } catch (e) { /* 鳴らなくても遊べる */ } },
       close() {
+        if (on) session("auto");
+        on = false; song = false;
         if (ac && ac.close) { const r = ac.close(); if (r && r.catch) r.catch(() => {}); }
         ac = null;
       }
@@ -594,13 +796,14 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
   /* ---------- 遊ぶ ---------- */
 
   function play(box, host) {
+    const leave = host.label || "地図へ";   // 遊び終えたときのボタン
     styled();
     const pic = makePics();
     const snd = sounder();
 
     // 画面の部品
     const bar = el("div", "g-bar");
-    const back = el("button", "back", "地図へ");
+    const back = el("button", "back", leave);
     back.type = "button";
     const loud = el("button", "g-sound");
     loud.type = "button";
@@ -730,11 +933,13 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       letGo();
       rest.hidden = false;
       cancelAnimationFrame(raf);
+      snd.hold();
     }
     function wake() {
       if (!paused || !alive) return;
       paused = false;
       rest.hidden = true;
+      snd.free();
       last = performance.now();
       acc = 0;
       raf = requestAnimationFrame(loop);
@@ -782,6 +987,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 
     const slow = () => st.hits >= 5;
     const camFor = px => Math.max(0, Math.min(END - W, px - W * .42));
+    const inView = x => x > st.cam - 8 && x < st.cam + W + 8;   // 画面に見えている所か
 
     function puff(cx, cy, k) {
       for (let i = 0; i < 8; i++) {
@@ -821,6 +1027,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       st.rolls.forEach(r => { r.t = 1.2; });
       st.cam = camFor(m);
       jumpHit = false;
+      snd.play("back");
     }
 
     function showSay() {
@@ -830,6 +1037,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 
     function startGoal() {
       st.mode = "goal";
+      snd.music(false);
       st.goal = { t: 0, fly: [], tint: 0, fire: false, boil: false, jump: null, soak: false, star: false, steam: 0 };
       st.balls = [];
       say.hidden = true;
@@ -841,8 +1049,11 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       host.clear();
       const g = st.goal, p = st.p;
       const hole = { x: TUB + 20, y: 128 }, water = { x: TUB + 20, y: 112 };
-      [.8, 1.15, 1.5].forEach(at => g.fly.push({ at: at, pic: pic.wood, to: hole, done: () => { g.fire = true; } }));
-      [3.3, 3.7, 4.1].forEach((at, i) => g.fly.push({ at: at, pic: pic.herbs[i], to: water, done: () => { g.tint = i + 1; puff(water.x, water.y, "j"); } }));
+      [.8, 1.15, 1.5].forEach(at => g.fly.push({ at: at, pic: pic.wood, to: hole, done: () => { snd.play(g.fire ? "log" : "fire"); g.fire = true; } }));
+      [3.3, 3.7, 4.1].forEach((at, i) => g.fly.push({ at: at, pic: pic.herbs[i], to: water, done: () => {
+        g.tint = i + 1; puff(water.x, water.y, "j"); snd.play("plop");
+        if (i === 2) { spark(water.x, water.y - 6); spark(water.x - 10, water.y - 2); snd.play("ready"); }
+      } }));
       g.from = () => ({ x: p.x + p.w / 2, y: p.y - 6 });
     }
 
@@ -862,9 +1073,10 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         lines("薬草の湯が、できあがった。", "つぎへ", () => {
           st.goal.star = st.time;
           spark(TUB + 20, 84);
-          lines("星のかけらを、ひとつ見つけた。", "地図へ", () => host.back());
+          snd.play("star");
+          lines("星のかけらを、ひとつ見つけた。", leave, () => host.back());
         });
-      } else lines("薬草の湯が、できあがった。", "地図へ", () => host.back());
+      } else lines("薬草の湯が、できあがった。", leave, () => host.back());
     }
 
     /* 1こま分、進める */
@@ -897,8 +1109,10 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       }
 
       if (st.mode === "play" || st.mode === "hurt") {
+        const air = !p.ground, fall = p.vy;
         p.vy = Math.min(p.vy + FALL * dt, 300);
         move(p, dt);
+        if (air && p.ground && fall > 170 && st.mode === "play") snd.play("land");
         if (p.safe > 0) p.safe -= dt;
       }
       if (p.ground && Math.abs(p.vx) > 4) p.walk += dt * Math.abs(p.vx) / 9; else p.walk = 0;
@@ -909,7 +1123,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         if (overlap({ x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 }, { x: it.x - 5, y: it.y - 5, w: 10, h: 10 })) {
           st.got[i] = true;
           spark(it.x, it.y);
-          snd.play("get");
+          snd.play(it.k === 0 ? "get" : "herb");
         }
       });
 
@@ -929,7 +1143,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       st.lumps.forEach(l => {
         const px = p.x + p.w / 2, near = st.mode === "play" && px > l.x - 88 && px < l.x + 40;
         l.t += dt;
-        if (l.state === "sit" && near) { l.state = "shake"; l.t = 0; }
+        if (l.state === "sit" && near) { l.state = "shake"; l.t = 0; if (inView(l.x)) snd.play("shake"); }
         else if (l.state === "shake" && l.t >= (slow() ? .95 : .7)) {
           l.state = "gone"; l.t = 0;
           st.balls.push({ kind: "drop", x: l.x - 3, y: l.y - 2, w: 6, h: 6, vx: 0, vy: 0 });
@@ -951,7 +1165,9 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         if (b.y > H + 10 || b.x < st.cam - 40 || b.x > st.cam + W + 80) b.dead = b.dead || "gone";
         if (!b.dead && st.mode === "play" && p.safe <= 0 && overlap({ x: p.x + 2, y: p.y + 3, w: p.w - 4, h: p.h - 4 }, { x: b.x + 1, y: b.y + 1, w: b.w - 2, h: b.h - 2 })) hurt(b);
       });
-      st.balls.filter(b => b.dead === "burst").forEach(b => puff(b.x + b.w / 2, b.y + b.h / 2));
+      const broke = st.balls.filter(b => b.dead === "burst");
+      broke.forEach(b => puff(b.x + b.w / 2, b.y + b.h / 2));
+      if (broke.some(b => inView(b.x)) && st.mode === "play") snd.play("burst");
       st.balls = st.balls.filter(b => !b.dead);
 
       // 湯船の前
@@ -959,7 +1175,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         const px = p.x + p.w / 2;
         if (px >= TUB - 14 && p.ground) {
           if (st.got.every(Boolean)) startGoal();
-          else if (!st.near) { st.near = true; showSay(); }
+          else if (!st.near) { st.near = true; showSay(); snd.play("miss"); }
         } else if (st.near && px < TUB - 44) { st.near = false; say.hidden = true; }
       }
 
@@ -998,15 +1214,18 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         if (f.u >= 1) { f.landed = true; f.done(); }
       });
       if (g.fire && t > 2.1) g.boil = true;
-      if (g.boil && Math.random() < dt * 14) st.fx.push({ kind: "bubble", x: TUB + 6 + Math.random() * 28, y: 112, vx: 0, vy: -10, life: .35, k: "w" });
-      if (t >= 4.8 && !g.jump && !g.soak) { g.jump = { x0: p.x, y0: p.y, t: 0 }; snd.play("jump"); }
+      if (g.boil && Math.random() < dt * 14) {
+        st.fx.push({ kind: "bubble", x: TUB + 6 + Math.random() * 28, y: 112, vx: 0, vy: -10, life: .35, k: "w" });
+        if (st.mode === "goal" && Math.random() < .3) snd.play("bubble");
+      }
+      if (t >= DIVE && !g.jump && !g.soak) { g.jump = { x0: p.x, y0: p.y, t: 0 }; snd.play("jump"); }
       if (g.jump) {
         g.jump.t += dt;
         const u = Math.min(1, g.jump.t / .55);
         p.x = g.jump.x0 + (TUB + 20 - p.w / 2 - g.jump.x0) * u;
         p.y = g.jump.y0 + (104 - g.jump.y0) * u - Math.sin(u * Math.PI) * 24;
         p.face = 1;
-        if (u >= 1) { g.jump = null; g.soak = true; puff(TUB + 20, 110, "j"); puff(TUB + 14, 110, "w"); g.steam = t; }
+        if (u >= 1) { g.jump = null; g.soak = true; puff(TUB + 20, 110, "j"); puff(TUB + 14, 110, "w"); g.steam = t; snd.play("splash"); }
       }
       if (g.soak && t - g.steam < 2.4 && Math.random() < dt * 9) {
         st.fx.push({ kind: "steam", x: TUB + 4 + Math.random() * 32, y: 104, vx: (Math.random() - .5) * 6, vy: -14 - Math.random() * 8, life: 1.6, r: 2 + Math.random() * 2, k: "w" });
@@ -1150,7 +1369,29 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       }
 
       vx.imageSmoothingEnabled = false;
-      vx.drawImage(buf, 0, 0, view.width, view.height);
+      const z = lens();
+      if (z > 1.001) {
+        // 跳ぶ前は、白い子が立つ所と湯船のあいだを真ん中にし、つかったら湯船を真ん中にする
+        const b = soakNear(), sw = W / z, sh = H / z, fx = TUB + 2 + 18 * b - cam, fy = 102 + 4 * b;
+        const sx = Math.max(0, Math.min(W - sw, fx - sw / 2)), sy = Math.max(0, Math.min(H - sh, fy - sh / 2));
+        vx.drawImage(buf, sx, sy, sw, sh, 0, 0, view.width, view.height);
+      } else vx.drawImage(buf, 0, 0, view.width, view.height);
+    }
+
+    // いまの寄り具合。星のかけらが出るときは、もとの広さに戻す
+    const ease = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+    function lens() {
+      const g = st.goal;
+      if (!g) return 1;
+      let z = 1 + (NEAR - 1) * ease((g.t - NEAR_AT) / .6) + (CLOSE - NEAR) * soakNear();
+      if (g.star) z = 1 + (z - 1) * (1 - ease((st.time - g.star) / .8));
+      return z;
+    }
+
+    // 湯につかってから、もう一段寄るところの進み具合（0から1）
+    function soakNear() {
+      const g = st.goal;
+      return g && g.soak ? ease((g.t - g.steam - .3) / .9) : 0;
     }
 
     function loop(now) {
@@ -1160,6 +1401,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       acc += dt;
       while (acc >= STEP) { tick(STEP); acc -= STEP; }
       draw();
+      snd.tick();
       raf = requestAnimationFrame(loop);
     }
 

@@ -507,7 +507,7 @@
     const extra = [];
     const places = C.places.map(p => {
       const h = marks.find(m => m.place === p.id);
-      const q = games.find(d => d.side.place === p.id);
+      const q = games.find(d => d.side.place === p.id && !save.cleared[d.day]) || games.filter(d => d.side.place === p.id).pop();
       const ask = q && !save.cleared[q.day];
       // お題と同じ場所のときは、「？」だけを別のボタンにする
       if (h && ask) extra.push(el("button", {
@@ -662,7 +662,9 @@
       el("span", { class: "rule-mark", "aria-hidden": "true" }, marks[i]), el("p", {}, phrase(t))))), done);
   }
 
-  function showEvent(h) {
+  function showEvent(h, back) {
+    const again = typeof back === "function";
+    const misses = [];       // もう一度遊ぶときに、うまくいかなかった並べ方
     const items = itemsOf(h);
     const work = el("div", { class: "work" });
     const bottom = foot();
@@ -670,11 +672,11 @@
     let sync = null;
 
     function begin() {
-      const count = (save.tried[h.id] || []).length;
+      const count = again ? misses.length : (save.tried[h.id] || []).length;
       const help = helpFor(h, count);
       slots = [];
       for (let i = 0; i < h.slots; i++) slots.push(help[i] || null);
-      lay(help.length ? W.helper : count || save.heard[h.id] ? null : h.guide);
+      lay(help.length ? W.helper : again || count || save.heard[h.id] ? null : h.guide);
     }
 
     function put(id) {
@@ -728,7 +730,7 @@
     function play() {
       const order = slots.slice();
       const r = judge(h, order);
-      if (h.guide) heard(h.id);
+      if (h.guide && !again) heard(h.id);
       const list = el("div", { class: "story" });
       const t = teller(list, r.lines, line => el("div", { class: "line" },
         el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, soft(line.text))));
@@ -739,9 +741,10 @@
         if (t.more()) add(bottom, button("つぎへ", step));
         else if (r.ok) add(bottom, button("つぎへ", () => finish(order)));
         else {
-          change(d => {
+          const key = order.join(",");
+          if (again) { if (misses.indexOf(key) < 0) misses.push(key); }
+          else change(d => {
             const tried = Array.isArray(d.tried[h.id]) ? d.tried[h.id] : [];
-            const key = order.join(",");
             if (tried.indexOf(key) < 0) tried.push(key);
             d.tried[h.id] = tried;
           });
@@ -756,6 +759,13 @@
     }
 
     function finish(order) {
+      if (again) {
+        return paint("ending",
+          picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
+          el("p", { class: "lead" }, phrase(h.ending)),
+          partner(h.beside && phrase(h.beside)),
+          foot(button("もどる", back)));
+      }
       const known = h.meets && met().some(m => m.id === h.meets.id);
       change(d => { d.solved[h.id] = { order: order, at: Date.now() }; });
       paint("ending",
@@ -767,18 +777,18 @@
     }
 
     paint("event",
-      bar("", "地図へ", home, el("button", { type: "button", class: "back ask-rule", on: { click: () => showRules(h) } }, W.rule)),
+      bar("", again ? "もどる" : "地図へ", again ? back : home, el("button", { type: "button", class: "back ask-rule", on: { click: () => showRules(h) } }, W.rule)),
       picture(h.imageBefore, "scene"),
       el("p", { class: "lead" }, phrase(h.text)),
       work, bottom);
     preload([h.imageAfter]);
     begin();
-    if (!save.heard.rule) showRules(h, () => heard("rule"));
+    if (!save.heard.rule && !again) showRules(h, () => heard("rule"));
   }
 
   /* ---------- サブクエスト ---------- */
 
-  function showSide(d, trouble) {
+  function showSide(d, trouble, back) {
     const msg = el("p", { class: "aside side-msg", role: "status" }, trouble ? W.storm : null);
     let busy = false;
 
@@ -790,7 +800,7 @@
       clearTimeout(slow);
       busy = false;
       if (screen !== "side") return;
-      if (ok) playSide(d);
+      if (ok) playSide(d, back);
       else { msg.textContent = W.storm; intoView(msg); }
     }
 
@@ -798,10 +808,10 @@
       picture(d.side.image, "scene"),
       el("p", { class: "lead" }, phrase(d.side.text)),
       msg,
-      foot(button("地図へ", home, "btn-plain"), button("遊んでみる", go)));
+      foot(back ? button("もどる", back, "btn-plain") : button("地図へ", home, "btn-plain"), button("遊んでみる", go)));
   }
 
-  function playSide(d) {
+  function playSide(d, back) {
     const box = el("div", { class: "game" });
     paint("game", box);
     document.documentElement.classList.add("playing");
@@ -812,10 +822,11 @@
           if (!s.cleared[d.day]) s.cleared[d.day] = Date.now();
           s.stars = Object.keys(s.cleared).length;
         }),
-        back: home
+        back: back || home,
+        label: back ? "もどる" : "地図へ"
       });
     } catch (e) {
-      showSide(d, true);
+      showSide(d, true, back);
     }
   }
 
@@ -853,8 +864,8 @@
   }
 
   function showNote(tab, y) {
-    const tabs = [["met", "会った相手"], ["gifts", "もらった物"], ["town", "街の人"]];
-    const body = { met: noteMet, gifts: noteGifts, town: noteTown }[tab]();
+    const tabs = [["met", "会った相手"], ["gifts", "もらった物"], ["town", "街の人"], ["again", "思い出"]];
+    const body = { met: noteMet, gifts: noteGifts, town: noteTown, again: noteAgain }[tab]();
     paint("note",
       bar("ノート", "地図へ", home),
       el("div", { class: "tabs" }, tabs.map(t => el("button", {
@@ -920,6 +931,30 @@
       type: "button", class: "gift", on: { click: () => showGift(d, false, () => showNote("gifts")) }
     }, picture(d.gift.image), el("span", { class: "gift-open" }, d.gift.name))),
     save.stars > 0 ? el("div", { class: "gift gift-star" }, picture("img/kakera.svg"), el("span", {}, "星のかけら　" + save.stars + "つ")) : null);
+  }
+
+  // これまでに解いたお題と、クリアしたサブクエスト。押すと、もう一度遊べる
+  function noteAgain() {
+    const groups = openedDays().map(d => {
+      const list = d.happenings.filter(h => save.solved[h.id]).map(h => ({
+        image: h.imageBefore, mark: el("span", { class: "bang" }, "！"), place: h.place, play: back => showEvent(h, back)
+      }));
+      if (d.side && save.cleared[d.day] && C.places.some(p => p.id === d.side.place)) list.push({
+        image: d.side.image, mark: el("span", { class: "hatena" }, "？"), place: d.side.place, play: back => showSide(d, false, back)
+      });
+      return list.length ? { day: d.day, list: list } : null;
+    }).filter(Boolean);
+    if (!groups.length) return el("p", { class: "empty" }, "まだ、思い出はない。");
+    return el("div", { class: "memories" }, groups.map(x => [
+      el("h2", { class: "memory-day" }, x.day + "日"),
+      el("div", { class: "memory-list" }, x.list.map(m => el("button", {
+        type: "button", class: "memory",
+        on: { click: () => { const y = window.scrollY; deeper(() => m.play(() => showNote("again", y))); } }
+      },
+        el("span", { class: "memory-pic" }, picture(m.image), m.mark),
+        el("span", { class: "memory-place" }, placeName(m.place)),
+        el("span", { class: "memory-go" }, "もう一度遊ぶ"))))
+    ]));
   }
 
   function noteTown() {

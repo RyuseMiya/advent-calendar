@@ -282,7 +282,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .page-note .empty { color: var(--sumi); }
 
 .tabs { position: sticky; z-index: 5; top: 56px; display: flex; padding: 0 12px; background: var(--yuki); border-bottom: 3px solid var(--sumi); }
-.tab { flex: 1; min-height: 46px; font-size: 16px; white-space: nowrap; }
+.tab { flex: 1 1 auto; min-height: 46px; padding: 0 4px; font-size: 16px; white-space: nowrap; }
 .tab-on { background: var(--sumi); color: var(--yuki); }
 
 .cards { padding: 18px 14px 32px; }
@@ -320,6 +320,22 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .gift-open { position: relative; padding-right: 22px; }
 .gift-open::after {
   content: ""; position: absolute; right: 6px; top: .42em; width: 8px; height: 8px;
+  border-right: 3px solid var(--shu); border-top: 3px solid var(--shu); transform: rotate(45deg);
+}
+
+/* 思い出 */
+.memories { padding: 4px 14px 32px; }
+.memory-day { margin: 20px 0 10px; padding-bottom: 4px; border-bottom: 2px solid #C9BFAB; font-size: 19px; letter-spacing: .06em; }
+.memory-list { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 14px; }
+.memory { display: block; min-width: 0; text-align: left; }
+.memory:active .memory-pic img { opacity: .8; }
+.memory-pic { position: relative; display: block; }
+.memory-pic img { display: block; width: 100%; height: auto; aspect-ratio: 400 / 280; object-fit: cover; }
+.memory-pic .bang, .memory-pic .hatena { top: 6px; right: 6px; width: 34px; height: 34px; border-width: 2px; font-size: 20px; }
+.memory-place { display: block; margin-top: 6px; font-size: 17px; font-weight: 700; line-height: 1.4; }
+.memory-go { position: relative; display: inline-block; margin-top: 2px; padding-right: 18px; color: var(--shu); font-size: 16px; font-weight: 700; line-height: 1.5; }
+.memory-go::after {
+  content: ""; position: absolute; right: 3px; top: .52em; width: 8px; height: 8px;
   border-right: 3px solid var(--shu); border-top: 3px solid var(--shu); transform: rotate(45deg);
 }
 
