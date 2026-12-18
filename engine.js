@@ -105,7 +105,7 @@
   let writable = true;
 
   function blank() {
-    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {} };
+    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {}, cleared: {}, stars: 0 };
   }
 
   function read() {
@@ -207,6 +207,40 @@
 
   function days() {
     return C.days.filter(n => data[n] && isOpen(n)).map(n => data[n]);
+  }
+
+  /* ---------- サブクエスト ---------- */
+
+  const sides = {};        // 読みこんだゲーム
+  let running = null;      // 動いているゲーム
+
+  window.registerSide = s => { if (s && s.day && typeof s.play === "function") sides[s.day] = s; };
+
+  // ゲームは、遊ぶときに初めて読みこむ
+  function loadSide(d) {
+    return new Promise(done => {
+      if (sides[d.day]) return done(true);
+      const s = document.createElement("script");
+      const end = () => { clearTimeout(timer); s.remove(); done(!!sides[d.day]); };
+      const timer = setTimeout(end, 10000);
+      s.onload = end;
+      s.onerror = end;
+      s.src = "days/" + d.side.game + ".js?t=" + Math.floor(Date.now() / 600000);
+      document.head.appendChild(s);
+    });
+  }
+
+  // いま遊べるサブクエスト。コードを入れた日の分だけ
+  function quests() {
+    return openedDays().filter(d => d.side && C.places.some(p => p.id === d.side.place));
+  }
+
+  function stopGame() {
+    document.documentElement.classList.remove("playing");
+    if (!running) return;
+    const r = running;
+    running = null;
+    try { r.stop(); } catch (e) { /* 止まらなくても、次の画面へ進む */ }
   }
 
   function openedDays() {
@@ -354,6 +388,7 @@
   function paint(name) {
     const page = el("main", { class: "page page-" + name });
     for (let i = 1; i < arguments.length; i++) add(page, arguments[i]);
+    stopGame();
     screen = name;
     closeSheet();
     root.textContent = "";
@@ -468,12 +503,21 @@
       add(words, phrase(chosen ? text : status()));
     }
 
+    const games = quests();
+    const extra = [];
     const places = C.places.map(p => {
       const h = marks.find(m => m.place === p.id);
+      const q = games.find(d => d.side.place === p.id);
+      const ask = q && !save.cleared[q.day];
+      // お題と同じ場所のときは、「？」だけを別のボタンにする
+      if (h && ask) extra.push(el("button", {
+        type: "button", class: "spot spot-ask", style: at([p.box[0], p.box[1], 56, 56]), "aria-label": p.name + " ？",
+        on: { click: () => deeper(() => showSide(q)) }
+      }, el("span", { class: "hatena" }, "？")));
       return el("button", {
         type: "button", class: "spot", style: at(p.box),
-        on: { click: e => (h ? deeper(() => showEvent(h)) : tell(e.currentTarget, p.idle)) }
-      }, h ? el("span", { class: "bang" }, "！") : null, el("span", { class: "tag" }, p.name));
+        on: { click: e => (h ? deeper(() => showEvent(h)) : q ? deeper(() => showSide(q)) : tell(e.currentTarget, p.idle)) }
+      }, h ? el("span", { class: "bang" }, "！") : ask ? el("span", { class: "hatena" }, "？") : null, el("span", { class: "tag" }, p.name));
     });
 
     const doors = { box: showBox, note: () => showNote("met"), board: showBoard };
@@ -487,9 +531,10 @@
       el("div", { class: "sky" }),
       el("div", { class: "map" },
         el("img", { class: "map-art", src: "img/map.svg", alt: "", width: C.map.w, height: C.map.h, draggable: "false" }),
-        places, gates));
+        places, extra, gates));
 
     marks.forEach(h => preload([h.imageBefore, h.imageAfter]));
+    games.forEach(d => preload([d.side.image]));
     seen = view();
     return first && "d" + first.day;
   }
@@ -497,7 +542,7 @@
   // 地図の見え方を表すしるし。変わっていなければ描き直さない
   let seen = "";
   function view() {
-    return status() + active().map(h => h.id).join();
+    return status() + active().map(h => h.id).join() + "|" + quests().map(d => d.day + (save.cleared[d.day] ? "+" : "")).join();
   }
 
   /* ---------- 木箱 ---------- */
@@ -731,6 +776,49 @@
     if (!save.heard.rule) showRules(h, () => heard("rule"));
   }
 
+  /* ---------- サブクエスト ---------- */
+
+  function showSide(d, trouble) {
+    const msg = el("p", { class: "aside side-msg", role: "status" }, trouble ? W.storm : null);
+    let busy = false;
+
+    async function go() {
+      if (busy) return;
+      busy = true;
+      const slow = setTimeout(() => { msg.textContent = "……"; }, 400);
+      const ok = await loadSide(d);
+      clearTimeout(slow);
+      busy = false;
+      if (screen !== "side") return;
+      if (ok) playSide(d);
+      else { msg.textContent = W.storm; intoView(msg); }
+    }
+
+    paint("side",
+      picture(d.side.image, "scene"),
+      el("p", { class: "lead" }, phrase(d.side.text)),
+      msg,
+      foot(button("地図へ", home, "btn-plain"), button("遊んでみる", go)));
+  }
+
+  function playSide(d) {
+    const box = el("div", { class: "game" });
+    paint("game", box);
+    document.documentElement.classList.add("playing");
+    try {
+      running = sides[d.day].play(box, {
+        cleared: !!save.cleared[d.day],
+        clear: () => change(s => {
+          if (!s.cleared[d.day]) s.cleared[d.day] = Date.now();
+          s.stars = Object.keys(s.cleared).length;
+        }),
+        back: home
+      });
+    } catch (e) {
+      showSide(d, true);
+    }
+  }
+
   /* 解いたあとで読み返す */
   function showPast(h, back) {
     const r = judge(h, save.solved[h.id].order || h.answers[0].order);
@@ -830,7 +918,8 @@
     if (!list.length) return el("p", { class: "empty" }, W.giftEmpty);
     return el("div", { class: "gifts" }, list.map(d => el("button", {
       type: "button", class: "gift", on: { click: () => showGift(d, false, () => showNote("gifts")) }
-    }, picture(d.gift.image), el("span", { class: "gift-open" }, d.gift.name))));
+    }, picture(d.gift.image), el("span", { class: "gift-open" }, d.gift.name))),
+    save.stars > 0 ? el("div", { class: "gift gift-star" }, picture("img/kakera.svg"), el("span", {}, "星のかけら　" + save.stars + "つ")) : null);
   }
 
   function noteTown() {

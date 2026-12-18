@@ -23,6 +23,13 @@ registerDay({
 
   rumor: "喫茶店の店長、最近お店を開けるのが遅いらしい。",
 
+  side: {
+    place: "onsen",
+    image: "img/q18.svg",
+    text: "旅館のすみに、古いゲーム機が置いてある。\nボタ助が、じっと見ている。",
+    game: "s18"
+  },
+
   items: [
     { id: "nyuyoku", name: "入浴剤" },
     { id: "kagami",  name: "大きく映る鏡" },

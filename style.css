@@ -172,6 +172,17 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
   font: 700 26px/1 "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", sans-serif;
 }
 
+/* サブクエストのしるし */
+.hatena {
+  position: absolute; z-index: 2; right: 2px; top: 0; width: 42px; height: 42px;
+  display: flex; align-items: center; justify-content: center;
+  border: 3px solid var(--yuki); border-radius: 50%;
+  background: var(--akari); color: var(--sumi);
+  font: 700 26px/1 "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", sans-serif;
+}
+.spot-ask { z-index: 3; }
+.spot-ask .hatena { left: 2px; right: auto; }
+
 /* ---------- 木箱 ---------- */
 
 .hako {
@@ -217,6 +228,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .page-event .scene { max-height: 38vh; max-height: min(60svh - 140px, 100svh - 371px); object-fit: cover; object-position: 50% 20%; }
 .noted .scene { max-height: 32vh; max-height: max(110px, 93svh - 400px); }
 .page-ending .scene { max-height: 46vh; max-height: max(200px, 100svh - 312px); object-fit: cover; object-position: 50% 40%; }
+.page-side .scene { max-height: 46vh; max-height: max(190px, 100svh - 300px); object-fit: cover; object-position: 50% 70%; }
+.side-msg:empty { display: none; }
 .page-event .bar { position: absolute; left: 0; right: 0; background: none; pointer-events: none; }
 .page-event .back { pointer-events: auto; }
 
