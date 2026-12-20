@@ -338,6 +338,10 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
   content: ""; position: absolute; right: 3px; top: .52em; width: 8px; height: 8px;
   border-right: 3px solid var(--shu); border-top: 3px solid var(--shu); transform: rotate(45deg);
 }
+/* 読み返せる絵本をならべる所。暗い地の上 */
+.shelf { padding: 18px 14px 12px; }
+.shelf .memory-go { color: var(--akari); }
+.shelf .memory-go::after { border-color: var(--akari); }
 
 .folks { padding: 8px 14px 32px; }
 .folk { display: flex; gap: 14px; align-items: center; padding: 14px 0; border-bottom: 2px solid #C9BFAB; }

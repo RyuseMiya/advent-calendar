@@ -217,23 +217,32 @@
   window.registerSide = s => { if (s && s.day && typeof s.play === "function") sides[s.day] = s; };
 
   // ゲームは、遊ぶときに初めて読みこむ
-  function loadSide(d) {
+  function loadSide(q) {
     return new Promise(done => {
-      if (sides[d.day]) return done(true);
+      if (sides[q.day]) return done(true);
       const s = document.createElement("script");
-      const end = () => { clearTimeout(timer); s.remove(); done(!!sides[d.day]); };
+      const end = () => { clearTimeout(timer); s.remove(); done(!!sides[q.day]); };
       const timer = setTimeout(end, 10000);
       s.onload = end;
       s.onerror = end;
-      s.src = "days/" + d.side.game + ".js?t=" + Math.floor(Date.now() / 600000);
+      s.src = "days/" + q.game + ".js?t=" + Math.floor(Date.now() / 600000);
       document.head.appendChild(s);
     });
   }
 
-  // いま遊べるサブクエスト。コードを入れた日の分だけ
+  // いま遊べるサブクエスト。コードを入れた日の分だけ。1日に1つなら side、いくつもあるなら sides に書く。
+  // after のあるものは、その前のものが済むまで出さない
   function quests() {
-    return openedDays().filter(d => d.side && C.places.some(p => p.id === d.side.place));
+    const list = [];
+    openedDays().forEach(d => (d.sides || [d.side]).forEach(q => {
+      if (!q || !C.places.some(p => p.id === q.place)) return;
+      if (q.after && !save.cleared[q.after]) return;
+      list.push(Object.assign({}, q, { day: d.day, key: q.id || String(d.day) }));
+    }));
+    return list;
   }
+
+  function over(q) { return !!save.cleared[q.key]; }
 
   function stopGame() {
     document.documentElement.classList.remove("playing");
@@ -507,8 +516,9 @@
     const extra = [];
     const places = C.places.map(p => {
       const h = marks.find(m => m.place === p.id);
-      const q = games.find(d => d.side.place === p.id && !save.cleared[d.day]) || games.filter(d => d.side.place === p.id).pop();
-      const ask = q && !save.cleared[q.day];
+      const here = games.filter(x => x.place === p.id);
+      const q = here.find(x => !over(x)) || here[here.length - 1];
+      const ask = q && !over(q);
       // お題と同じ場所のときは、「？」だけを別のボタンにする
       if (h && ask) extra.push(el("button", {
         type: "button", class: "spot spot-ask", style: at([p.box[0], p.box[1], 56, 56]), "aria-label": p.name + " ？",
@@ -534,7 +544,7 @@
         places, extra, gates));
 
     marks.forEach(h => preload([h.imageBefore, h.imageAfter]));
-    games.forEach(d => preload([d.side.image]));
+    games.forEach(q => preload([over(q) && q.past ? q.past.scene : q.image]));
     seen = view();
     return first && "d" + first.day;
   }
@@ -542,7 +552,7 @@
   // 地図の見え方を表すしるし。変わっていなければ描き直さない
   let seen = "";
   function view() {
-    return status() + active().map(h => h.id).join() + "|" + quests().map(d => d.day + (save.cleared[d.day] ? "+" : "")).join();
+    return status() + active().map(h => h.id).join() + "|" + quests().map(q => q.key + (over(q) ? "+" : "")).join();
   }
 
   /* ---------- 木箱 ---------- */
@@ -788,45 +798,63 @@
 
   /* ---------- サブクエスト ---------- */
 
-  function showSide(d, trouble, back) {
+  // 入口。past のあるもの（絵本）は、済んだ分をならべて、読み返せるようにする
+  function showSide(q, trouble, back) {
     const msg = el("p", { class: "aside side-msg", role: "status" }, trouble ? W.storm : null);
+    const shelf = q.past ? quests().filter(x => x.past && x.day === q.day && x.place === q.place && over(x)) : [];
+    const read = q.past && over(q);
     let busy = false;
 
-    async function go() {
+    async function go(x, leave) {
       if (busy) return;
       busy = true;
       const slow = setTimeout(() => { msg.textContent = "……"; }, 400);
-      const ok = await loadSide(d);
+      const ok = await loadSide(x);
       clearTimeout(slow);
       busy = false;
       if (screen !== "side") return;
-      if (ok) playSide(d, back);
+      if (ok) playSide(x, leave);
       else { msg.textContent = W.storm; intoView(msg); }
     }
 
     paint("side",
-      picture(d.side.image, "scene"),
-      el("p", { class: "lead" }, phrase(d.side.text)),
+      picture(read ? q.past.scene : q.image, "scene"),
+      el("p", { class: "lead" }, phrase(read ? q.past.text : q.text)),
+      shelf.length ? el("div", { class: "memory-list shelf" }, shelf.map(x => tile({
+        image: x.past.image, name: "『" + x.past.name + "』", go: "もう一度読む", play: () => go(x, () => showSide(q, false, back))
+      }))) : null,
       msg,
-      foot(back ? button("もどる", back, "btn-plain") : button("地図へ", home, "btn-plain"), button("遊んでみる", go)));
+      foot(back ? button("もどる", back, "btn-plain") : button("地図へ", home, "btn-plain"), read ? null : button(q.go || "遊んでみる", () => go(q, back), q.go && "btn-go")));
   }
 
-  function playSide(d, back) {
+  // 入口を通らずに始める。読みこめないときは、入口にもどる
+  async function openSide(q, back) {
+    const from = screen;
+    const ok = await loadSide(q);
+    if (screen !== from) return;
+    if (ok) playSide(q, back);
+    else showSide(q, true, back);
+  }
+
+  function playSide(q, back) {
     const box = el("div", { class: "game" });
     paint("game", box);
     document.documentElement.classList.add("playing");
     try {
-      running = sides[d.day].play(box, {
-        cleared: !!save.cleared[d.day],
+      running = sides[q.day].play(box, {
+        id: q.key,
+        cleared: over(q),
         clear: () => change(s => {
-          if (!s.cleared[d.day]) s.cleared[d.day] = Date.now();
+          if (!s.cleared[q.key]) s.cleared[q.key] = Date.now();
           s.stars = Object.keys(s.cleared).length;
         }),
         back: back || home,
-        label: back ? "もどる" : "地図へ"
+        label: back ? "もどる" : "地図へ",
+        el: el,
+        phrase: phrase
       });
     } catch (e) {
-      showSide(d, true, back);
+      showSide(q, true, back);
     }
   }
 
@@ -933,27 +961,34 @@
     save.stars > 0 ? el("div", { class: "gift gift-star" }, picture("img/kakera.svg"), el("span", {}, "星のかけら　" + save.stars + "つ")) : null);
   }
 
+  // 絵と名前のついた、押せる札
+  function tile(m) {
+    return el("button", { type: "button", class: "memory", on: { click: m.play } },
+      el("span", { class: "memory-pic" }, picture(m.image), m.mark),
+      el("span", { class: "memory-place" }, m.name),
+      el("span", { class: "memory-go" }, m.go));
+  }
+
   // これまでに解いたお題と、クリアしたサブクエスト。押すと、もう一度遊べる
   function noteAgain() {
+    const games = quests().filter(over);
     const groups = openedDays().map(d => {
       const list = d.happenings.filter(h => save.solved[h.id]).map(h => ({
-        image: h.imageBefore, mark: el("span", { class: "bang" }, "！"), place: h.place, play: back => showEvent(h, back)
+        image: h.imageBefore, mark: el("span", { class: "bang" }, "！"), name: placeName(h.place), go: "もう一度遊ぶ", start: back => showEvent(h, back)
       }));
-      if (d.side && save.cleared[d.day] && C.places.some(p => p.id === d.side.place)) list.push({
-        image: d.side.image, mark: el("span", { class: "hatena" }, "？"), place: d.side.place, play: back => showSide(d, false, back)
-      });
+      games.filter(q => q.day === d.day).forEach(q => list.push({
+        image: q.past ? q.past.image : q.image, mark: el("span", { class: "hatena" }, "？"),
+        name: q.past ? "『" + q.past.name + "』" : placeName(q.place), go: q.past ? "もう一度読む" : "もう一度遊ぶ",
+        start: back => (q.past ? openSide(q, back) : showSide(q, false, back))
+      }));
       return list.length ? { day: d.day, list: list } : null;
     }).filter(Boolean);
     if (!groups.length) return el("p", { class: "empty" }, "まだ、思い出はない。");
     return el("div", { class: "memories" }, groups.map(x => [
       el("h2", { class: "memory-day" }, x.day + "日"),
-      el("div", { class: "memory-list" }, x.list.map(m => el("button", {
-        type: "button", class: "memory",
-        on: { click: () => { const y = window.scrollY; deeper(() => m.play(() => showNote("again", y))); } }
-      },
-        el("span", { class: "memory-pic" }, picture(m.image), m.mark),
-        el("span", { class: "memory-place" }, placeName(m.place)),
-        el("span", { class: "memory-go" }, "もう一度遊ぶ"))))
+      el("div", { class: "memory-list" }, x.list.map(m => tile(Object.assign(m, {
+        play: () => { const y = window.scrollY; deeper(() => m.start(() => showNote("again", y))); }
+      }))))
     ]));
   }
 
