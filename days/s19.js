@@ -85,6 +85,365 @@
     return { good: false, eaten: true, text: near ? near.text : WORDS.gap };
   }
 
+  /* ---------- 紙のめくれ方 ---------- */
+
+  const PI = Math.PI;
+  const GAP = 12;                 // 下に重なった紙の、見えている幅
+  const OPEN = 26 * PI / 180;     // 絵本は、まっ平らには開かない。見ていないほうのページは、これだけ起きている
+  const COLS = 28, ROWS = 6, BASE = 20;
+  // 紙の切り口。[横の割合, 横のずれ, 縦の割合, 縦のずれ]。とじ目の側だけ、まっすぐ
+  const EDGE = [[0, 0, 0, 0], [26, 0, 0, 2], [44, 0, 0, 0], [61, 0, 0, 3], [79, 0, 0, 1], [100, 0, 0, 3], [100, -2, 46, 0], [100, 0, 100, -2], [84, 0, 100, 0], [63, 0, 100, -3], [42, 0, 100, 0], [21, 0, 100, -2], [0, 0, 100, 0]];
+  // とじ目に近いほど暗い。[とじ目からの幅, 濃さ]
+  const NODO = [[0, .5], [4, .31], [11, .14], [22, .05], [36, 0]];
+  const NODO_IRO = { dark: "4,6,18", light: "92,56,30" };
+
+  function cut(left) {
+    return "polygon(" + EDGE.map(p => "calc(" + (left ? 100 - p[0] : p[0]) + "% + " + (left ? -p[1] : p[1]) + "px) calc(" + p[2] + "% + " + p[3] + "px)").join(",") + ")";
+  }
+
+  function nodo(left, iro) {
+    return "linear-gradient(" + (left ? 270 : 90) + "deg," + NODO.map(s => "rgba(" + NODO_IRO[iro] + "," + s[1] + ") " + s[0] + "px").join(",") + ")";
+  }
+
+  function clamp(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+  function smooth(x) { x = clamp(x); return x * x * (3 - 2 * x); }
+
+  // 絵本の置き方。c は見ている所（0: 右のページ　1: 左のページ）
+  function view(W, H, c) {
+    return { W: W, H: H, ax: (W + GAP) / 2, ay: H / 2, far: W * 4.4, spine: (W + GAP) * c, right: OPEN * c, left: PI - OPEN * (1 - c) };
+  }
+
+  // 平らなページを、とじ目から見て angle の向きに置く
+  function lay(node, v, angle, onLeft) {
+    const turn = onLeft ? PI - angle : -angle;
+    node.style.transform = Math.abs(turn) < .0005
+      ? "translate(" + (v.spine - (onLeft ? v.W : 0)).toFixed(2) + "px,0px)"
+      : "translate(" + v.ax + "px," + v.ay + "px) perspective(" + v.far + "px) translate3d(" + (v.spine - v.ax).toFixed(3) + "px," + -v.ay + "px,0px) rotateY(" + turn.toFixed(5) + "rad)" + (onLeft ? " translateX(" + -v.W + "px)" : "");
+  }
+
+  // めくれていく紙を、横から見た形。とじ目から外へ、少しずつ向きを足していく
+  // t: めくれた割合　q: 上から下への割合　leaf.soft: やわらかさ　leaf.lead: つかんだ角が先に行く量
+  const X = new Float64Array(COLS + 1), Z = new Float64Array(COLS + 1), A = new Float64Array(COLS + 1);
+  function bend(v, t, leaf, q) {
+    const u = clamp(t + leaf.lead * (q - .5) * Math.min(1, t / .07) * Math.pow(1 - t, 1.4));
+    const all = v.left - v.right, step = v.W / COLS;
+    const turned = s => v.right + all * smooth(u * (1 + leaf.soft) - leaf.soft * Math.pow(1 - s, 1.4));
+    let x = 0, z = 0;
+    for (let i = 0; i <= COLS; i++) {
+      X[i] = x; Z[i] = z; A[i] = turned(i / COLS);
+      const a = turned(Math.min(1, (i + .5) / COLS));
+      x += Math.cos(a) * step; z += Math.sin(a) * step;
+    }
+  }
+
+  // 紙の外側のはしが、画面の横のどこに見えるか
+  function rim(v, t, leaf, q) {
+    bend(v, t, leaf, q);
+    return v.ax + (v.spine + X[COLS] - v.ax) / (1 - Z[COLS] / v.far);
+  }
+
+  // 空からの光。左上がいちばん明るい。lo から hi までの空が見えているとき、n を向いた面が受ける明るさ
+  const SKY = 2.05, SUN = .5;
+  function lit(lo, hi, n) {
+    lo = Math.max(lo, 0); hi = Math.min(hi, PI);
+    if (hi <= lo) return 0;
+    const g = a => Math.sin(a - n) + SUN / 2 * (Math.sin(2 * a - SKY - n) / 2 + a * Math.cos(SKY - n));
+    return Math.max(0, g(hi) - g(lo));
+  }
+  function aim(x, z) { const a = Math.atan2(z, x); return a < -PI / 2 ? a + 2 * PI : a; }   // 向き。-90度から270度まで
+
+  /* ---------- ページを、見たままの絵に写す ---------- */
+
+  const rises = {};
+  // 文字の上のはしから、文字の並ぶ線まで
+  function rise(p, font) {
+    if (rises[font] === undefined) {
+      const mark = document.createElement("span"), box = document.createElement("span"), r = document.createRange();
+      mark.style.cssText = "display:inline-block;width:0;height:0";
+      box.style.cssText = "position:absolute;left:0;top:0;white-space:nowrap";
+      box.textContent = "あ";
+      box.appendChild(mark);
+      p.appendChild(box);
+      r.setStart(box.firstChild, 0); r.setEnd(box.firstChild, 1);
+      rises[font] = mark.getBoundingClientRect().bottom - r.getBoundingClientRect().top;
+      box.remove();
+    }
+    return rises[font];
+  }
+
+  function rgb(text) { return (text.match(/[\d.]+/g) || [0, 0, 0]).map(Number); }
+
+  function trace(face, left, cv, k) {
+    const c = cv.getContext("2d"), box = face.getBoundingClientRect();
+    cv.width = Math.round(box.width * k); cv.height = Math.round(box.height * k);
+    const kx = cv.width / box.width, ky = cv.height / box.height;
+    const px = x => Math.round((x - box.left) * kx) / kx, py = y => Math.round((y - box.top) * ky) / ky;
+    c.setTransform(kx, 0, 0, ky, 0, 0);
+    c.beginPath();
+    EDGE.forEach(p => {
+      const x = box.width * p[0] / 100 + p[1];
+      c.lineTo(left ? box.width - x : x, box.height * p[2] / 100 + p[3]);
+    });
+    c.clip();
+    c.textBaseline = "alphabetic";
+
+    function picture(n, s, x, y, w, h) {
+      const nw = n.naturalWidth, nh = n.naturalHeight;
+      if (!n.complete || !nw || !nh) return;
+      const z = s.objectFit === "cover" ? Math.max(w / nw, h / nh) : Math.min(w / nw, h / nh);
+      const at = s.objectPosition.split(" ").map(parseFloat);
+      c.save();
+      c.beginPath(); c.rect(x, y, w, h); c.clip();
+      c.drawImage(n, x + (w - nw * z) * at[0] / 100, y + (h - nh * z) * at[1] / 100, nw * z, nh * z);
+      c.restore();
+    }
+
+    function letters(n) {
+      const s = getComputedStyle(n.parentNode), em = parseFloat(s.fontSize), r = document.createRange();
+      c.font = s.fontWeight + " " + s.fontSize + " " + s.fontFamily;
+      c.fillStyle = s.color;
+      const up = rise(n.parentNode, c.font);
+      Array.from(n.data).forEach((ch, i) => {
+        if (!ch.trim()) return;
+        r.setStart(n, i); r.setEnd(n, i + 1);
+        const b = r.getBoundingClientRect();
+        // 行の頭などで、左の余白を詰められたかっこ
+        const tight = "「『（".indexOf(ch) >= 0 && b.width < em * .8 ? em - b.width : 0;
+        // 行の高さは、ブラウザと同じように、画素の切れ目にそろえる
+        c.fillText(ch, b.left - box.left - tight, Math.round((b.top - box.top) * ky) / ky + up);
+      });
+    }
+
+    (function walk(n) {
+      if (n.nodeType === 3) { if (n.data.trim()) letters(n); return; }
+      if (n.nodeType !== 1) return;
+      const s = getComputedStyle(n), b = n.getBoundingClientRect();
+      const x = px(b.left), y = py(b.top), w = px(b.right) - x, h = py(b.bottom) - y;
+      if (n.tagName === "IMG") { if (n.style.visibility !== "hidden") picture(n, s, x, y, w, h); return; }
+      if (rgb(s.backgroundColor)[3] !== 0) { c.fillStyle = s.backgroundColor; c.fillRect(x, y, w, h); }
+      const line = parseFloat(s.borderTopWidth);
+      if (line) { c.strokeStyle = s.borderTopColor; c.lineWidth = line; c.strokeRect(x + line / 2, y + line / 2, w - line, h - line); }
+      n.childNodes.forEach(walk);
+    })(face);
+
+    const shade = face.querySelector(".n-nodo");
+    if (shade) {
+      const W = box.width, w = NODO[NODO.length - 1][0], g = left ? c.createLinearGradient(W, 0, W - w, 0) : c.createLinearGradient(0, 0, w, 0);
+      NODO.forEach(s => g.addColorStop(s[0] / w, "rgba(" + NODO_IRO[shade.parentNode.classList.contains("n-kurai") ? "dark" : "light"] + "," + s[1] + ")"));
+      c.fillStyle = g;
+      c.fillRect(left ? W - w : 0, 0, w, box.height);
+    }
+  }
+
+  // 影の中の色。紙の色を深くして、少しだけ紫へ寄せる
+  function dusk(face) {
+    const c = rgb(getComputedStyle(face).backgroundColor);
+    return [c[0] * .25 / 255, c[1] * .19 / 255, c[2] * .28 / 255 + .012];
+  }
+
+  /* ---------- めくれる紙を描く道具。使えない端末では null ---------- */
+
+  function easel() {
+    const cv = document.createElement("canvas"), fine = Math.min(window.devicePixelRatio || 1, 3);
+    const opt = { alpha: true, antialias: fine < 2.5, depth: false, stencil: false };
+    let gl = null, two = true, lost = false;
+    try {
+      gl = cv.getContext("webgl2", opt);
+      if (!gl) { two = false; gl = cv.getContext("webgl", opt); }
+    } catch (e) { gl = null; }
+    if (!gl) return null;
+    cv.className = "n-gl";
+    cv.addEventListener("webglcontextlost", () => { lost = true; });
+
+    function part(type, text) { const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); return s; }
+    const pen = gl.createProgram();
+    gl.attachShader(pen, part(gl.VERTEX_SHADER, `
+attribute vec3 p; attribute vec3 a;
+uniform vec3 e; uniform vec2 r;
+varying vec3 k;
+void main() {
+  k = a;
+  float w = 1. - p.z / e.z;
+  vec2 s = (2. * e.xy / r - 1.) * w + 2. * p.xy / r;
+  gl_Position = vec4(s.x, -s.y, 0., w);
+}`));
+    gl.attachShader(pen, part(gl.FRAGMENT_SHADER, `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D m; uniform vec4 s;
+varying vec3 k;
+void main() {
+  float d = clamp(1. - k.z, 0., 1.);
+  vec4 c = texture2D(m, k.xy);
+  if (s.a > 1.5) gl_FragColor = vec4(s.rgb * k.z, 1.) * k.x;
+  else if (s.a > .5) {
+    float grain = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) - .5;
+    gl_FragColor = vec4(s.rgb, 1.) * clamp(d + grain * .008 * step(.004, d), 0., 1.) * c.a;
+  } else {
+    gl_FragColor = vec4(mix(c.rgb, s.rgb * c.a, d) + c.rgb * max(k.z - 1., 0.), c.a);
+  }
+}`));
+    gl.bindAttribLocation(pen, 0, "p");
+    gl.bindAttribLocation(pen, 1, "a");
+    gl.linkProgram(pen);
+    if (!gl.getProgramParameter(pen, gl.LINK_STATUS)) return null;
+    gl.useProgram(pen);
+    const at = name => gl.getUniformLocation(pen, name), uE = at("e"), uR = at("r"), uS = at("s");
+
+    // 面ごとの、三角形のつなぎ方。とじ目の側から順に描く
+    const ids = [];
+    function grid(cols) {
+      const from = ids.length;
+      for (let i = 0; i < cols; i++) for (let j = 0; j < ROWS; j++) {
+        const a = i * (ROWS + 1) + j, b = a + ROWS + 1;
+        ids.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+      return { from: from * 2, count: ids.length - from };
+    }
+    const gLeaf = grid(COLS), gBase = grid(BASE), gRim = grid(1);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(ids), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    const N = ROWS + 1, at0 = { front: 0, back: (COLS + 1) * N };
+    at0.rim = at0.back * 2; at0.right = at0.rim + 2 * N; at0.left = at0.right + (BASE + 1) * N;
+    const data = new Float32Array((at0.left + (BASE + 1) * N) * 6);
+    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.frontFace(gl.CW);
+
+    const sharp = two && gl.getExtension("EXT_texture_filter_anisotropic");
+    const skins = [0, 1].map(() => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, two ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      if (sharp) gl.texParameteri(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+      return t;
+    });
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const sheet = document.createElement("canvas");
+    let tone = null, w = 0, h = 0;
+
+    // めくる紙の表と裏を写す。faces: 表、裏、下の右のページ、下の左のページ
+    function load(faces) {
+      w = cv.clientWidth; h = cv.clientHeight;
+      cv.width = Math.round(w * fine); cv.height = Math.round(h * fine);
+      gl.viewport(0, 0, cv.width, cv.height);
+      [0, 1].forEach(i => {
+        trace(faces[i], i === 1, sheet, fine);
+        gl.bindTexture(gl.TEXTURE_2D, skins[i]);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet);
+        if (two) gl.generateMipmap(gl.TEXTURE_2D);
+      });
+      tone = faces.map(f => f && dusk(f));
+      // 紙の切り口は白っぽく、表紙の切り口は少し暗い
+      const edge = rgb(getComputedStyle(faces[0]).backgroundColor).slice(0, 3).map(x => x / 255);
+      tone.rim = edge.map(x => (faces[3] ? x * .55 + .42 : x * .8 + .07));
+    }
+
+    function set(n, x, y, z, u, v, l) {
+      n *= 6;
+      data[n] = x; data[n + 1] = y; data[n + 2] = z; data[n + 3] = u; data[n + 4] = v; data[n + 5] = l;
+    }
+
+    // 紙と、下のページに落ちる影の形を決める
+    function build(v, t, leaf) {
+      const c = Math.cos, s = Math.sin, dx = v.spine - v.ax;
+      const rx = v.W * c(v.right), rz = v.W * s(v.right);
+      const lx = tone[3] ? v.W * c(v.left) : -1e6, lz = tone[3] ? v.W * s(v.left) : 0;     // 閉じた絵本には、まだ左のページがない
+      const near = smooth(Math.min(t, 1 - t) / .07);     // 紙が下のページに着いている間は、影を出さない
+      for (let j = 0; j <= ROWS; j++) {
+        const q = j / ROWS, y = q * v.H - v.ay;
+        bend(v, t, leaf, q);
+        for (let i = 0; i <= COLS; i++) {
+          const a = A[i], x = X[i], z = Z[i], d = i / COLS * v.W;
+          // 表：とじ目の側と、外側の紙と、左のページにはさまれた空が見える
+          let lo = a, hi = Math.min(a + PI, aim(lx - x, lz - z));
+          for (let m = i + 1; m <= COLS; m++) lo = Math.max(lo, aim(X[m] - x, Z[m] - z));
+          for (let m = 0; m < i; m++) { const g = Math.atan2(Z[m] - z, X[m] - x); hi = Math.min(hi, g < 0 ? g + 2 * PI : g); }
+          const f = lit(lo, hi, a + PI / 2);
+          // 裏：右のページの上に開いた空が見える
+          const b = lit(Math.max(a - PI, aim(rx - x, rz - z)), a, a - PI / 2);
+          const f0 = lit(v.right, aim(lx - d * c(v.right), lz - d * s(v.right)), v.right + PI / 2);
+          const b0 = lit(aim(rx - d * c(v.left), rz - d * s(v.left)), v.left, v.left - PI / 2);
+          const glow = leaf.thick > 2 ? 0 : .28;            // 薄い紙は、向こう側の光が少し透ける
+          const F = 1 + ((f + glow * b) / f0 - 1) * .86, B = 1 + ((b + glow * f) / b0 - 1) * .86;
+          const nx = -s(a) * leaf.thick, nz = c(a) * leaf.thick;
+          set(at0.front + i * N + j, dx + x + nx * t, y, z + nz * t, i / COLS, q, F);
+          set(at0.back + i * N + j, dx + x - nx * (1 - t), y, z - nz * (1 - t), 1 - i / COLS, q, B);
+          if (i === COLS) {
+            // 紙の切り口。紙の輪郭（EDGE）に合わせる。1画素より細いときは、その分うすくする
+            const cutIn = .3 + (q < .46 ? q / .46 : (1 - q) / .54) * 2, ex = dx + x - c(a) * cutIn, ez = z - s(a) * cutIn;
+            const ey = j ? j < ROWS ? y : y - 2 : y + 3;
+            const fx = ex + nx * t, fz = ez + nz * t, bx = ex - nx * (1 - t), bz = ez - nz * (1 - t);
+            const wide = clamp(Math.abs(fx / (1 - fz / v.far) - bx / (1 - bz / v.far)) * fine);
+            // 見えている面のほうへ少し重ねて、すき間をなくす
+            set(at0.rim + j, fx - clamp(.5 + c(a) * 3) * .5, ey, fz, wide, 0, 1);
+            set(at0.rim + N + j, bx + clamp(.5 - c(a) * 3) * .5, ey, bz, wide, 0, .86);
+          }
+        }
+        for (let i = 0; i <= BASE; i++) {
+          const d = i / BASE * v.W;
+          let x = d * c(v.right), z = d * s(v.right), hi = aim(lx - x, lz - z);
+          const r0 = lit(v.right, hi, v.right + PI / 2);
+          for (let m = 1; m <= COLS; m++) { const g = Math.atan2(Z[m] - z, X[m] - x); if (g > -.5) hi = Math.min(hi, Math.max(g, 0)); }
+          set(at0.right + i * N + j, dx + x, y, z, i / BASE, q, 1 - (1 - lit(v.right, hi, v.right + PI / 2) / r0) * .74 * near);
+          x = d * c(v.left); z = d * s(v.left);
+          let lo = Math.max(0, aim(rx - x, rz - z));
+          const l0 = lit(lo, v.left, v.left - PI / 2);
+          for (let m = 1; m <= COLS; m++) lo = Math.max(lo, aim(X[m] - x, Z[m] - z));
+          set(at0.left + i * N + j, dx + x, y, z, 1 - i / BASE, q, 1 - (1 - lit(lo, v.left, v.left - PI / 2) / l0) * .74 * near);
+        }
+      }
+    }
+
+    function mesh(g, from) {
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, from * 24);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, from * 24 + 12);
+      gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_SHORT, g.from);
+    }
+
+    function ink(c, kind) { gl.uniform4f(uS, c[0], c[1], c[2], kind); }
+
+    // x、y: 絵本の置いてある所
+    function draw(v, t, leaf, x, y) {
+      if (lost) return;
+      build(v, t, leaf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform3f(uE, x + v.ax, y + v.ay, v.far);
+      gl.uniform2f(uR, w, h);
+      gl.disable(gl.CULL_FACE);
+      gl.bindTexture(gl.TEXTURE_2D, skins[0]);
+      ink(tone[2], 1); mesh(gBase, at0.right);
+      if (tone[3]) { gl.bindTexture(gl.TEXTURE_2D, skins[1]); ink(tone[3], 1); mesh(gBase, at0.left); }
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.bindTexture(gl.TEXTURE_2D, skins[0]);
+      ink(tone[0], 0); mesh(gLeaf, at0.front);
+      gl.cullFace(gl.FRONT);
+      gl.bindTexture(gl.TEXTURE_2D, skins[1]);
+      ink(tone[1], 0); mesh(gLeaf, at0.back);
+      gl.disable(gl.CULL_FACE);
+      ink(tone.rim, 2); mesh(gRim, at0.rim);
+    }
+
+    return {
+      node: cv, load: load, draw: draw,
+      ok: () => !lost && !gl.isContextLost(),
+      wipe: () => { if (!lost) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); } },
+      free: () => { const x = gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); cv.remove(); }
+    };
+  }
+
   const STYLE = `
 html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 .game.n-game { touch-action: manipulation; }
@@ -116,28 +475,32 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 .n-hoshi img { width: auto; height: 100%; min-height: 0; animation: n-hoshi .7s .15s backwards cubic-bezier(.3, 1.5, .5, 1); }
 @keyframes n-hoshi { from { opacity: 0; transform: scale(.4); } }
 
-/* 絵本 */
+/* 絵本。右のページと左のページを、とじ目でつないで置く */
 .n-yomu { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.n-book { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 0 12px; cursor: pointer; touch-action: manipulation; }
-.n-stack { position: relative; width: calc(100% - 44px); max-width: 410px; height: 100%; max-height: 150vw; max-height: calc((min(100vw, 480px) - 44px) * 1.38); animation: n-deru .5s; }
-.n-shita { position: absolute; left: 0; top: 0; width: 100%; height: 100%; clip-path: var(--kiri); background: #232B48; transition: opacity .25s, background-color .6s; }
-.n-s1 { transform: translate(4px, 4px); }
-.n-s2 { transform: translate(8px, 8px); background: #1B2240; }
-.n-s3 { transform: translate(12px, 12px); background: #232B48; }
-.n-shiro .n-s1, .n-shiro .n-s3 { background: #EFDDB8; }
-.n-shiro .n-s2 { background: #DCC594; }
+.n-book { flex: 1; min-height: 0; display: flex; align-items: center; padding: 0 0 12px 16px; cursor: pointer; touch-action: pan-y pinch-zoom; }
+.n-stack { position: relative; flex: none; width: calc(100% - 28px); height: 100%; max-height: 150vw; max-height: calc((min(100vw, 480px) - 44px) * 1.38); animation: n-deru .5s; }
+.n-half { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; }
+.n-migi .n-shita, .n-migi .n-face, .n-migi .n-kage, .n-migi .n-wa::before { clip-path: ${cut(false)}; }
+.n-hidari .n-shita, .n-hidari .n-face, .n-hidari .n-kage { clip-path: ${cut(true)}; }
+.n-shita { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #232B48; transition: transform .35s, opacity .25s, background-color .6s; }
+.n-shita:nth-child(2) { background: #1B2240; }
+.n-shiro .n-shita { background: #EFDDB8; }
+.n-shiro .n-shita:nth-child(2) { background: #DCC594; }
+.n-stack .n-shita:first-child { background: var(--c); }
 .n-sheet { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-.n-ura { animation: n-ura .17s ease-in forwards; }
-.n-omote { animation: n-omote .19s ease-out; }
-.n-saru { z-index: 2; transform-origin: 0 50%; animation: n-saru .4s cubic-bezier(.45, .05, .75, .6) forwards; pointer-events: none; }
-@keyframes n-ura { to { transform: scaleX(.02) skewY(4deg); } }
-@keyframes n-omote { from { transform: scaleX(.02) skewY(-4deg); } }
-@keyframes n-saru { to { transform: scaleX(.02) skewY(-9deg); } }
-.n-saru::after { content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: #0B0F1F; clip-path: var(--kiri); opacity: .34; animation: n-kage .4s; }
-@keyframes n-kage { from { opacity: 0; } }
-.n-face { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; padding: 14px 14px 10px; overflow: hidden; clip-path: var(--kiri); }
+.n-kage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #04060F; opacity: 0; pointer-events: none; }
+.n-shiro .n-kage { background: #6B4638; }
+.n-nodo { position: absolute; left: 0; top: 0; bottom: 0; width: 36px; pointer-events: none; }
+.n-hidari .n-nodo { left: auto; right: 0; }
+.n-kurai > .n-nodo { background: ${nodo(false, "dark")}; }
+.n-akarui > .n-nodo { background: ${nodo(false, "light")}; }
+.n-hidari .n-kurai > .n-nodo { background: ${nodo(true, "dark")}; }
+.n-hidari .n-akarui > .n-nodo { background: ${nodo(true, "light")}; }
+.n-gl { position: absolute; z-index: 5; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+.n-face { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; padding: 14px 17px 10px; overflow: hidden; }
 .n-kurai { background: #2D3654; color: #E2E7F4; }
 .n-akarui { background: #FFF8E8; color: var(--sumi); }
+.n-mikaeshi { background: var(--f); }
 .n-face > img { flex: 0 1 auto; width: 100%; min-height: 0; aspect-ratio: 4 / 3; object-fit: cover; object-position: 50% 40%; }
 .n-bun { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px 2px 4px; font-size: 20px; font-size: clamp(17px, 5.3vw, 22px); line-height: 1.75; text-align: center; }
 .n-bun p + p { margin-top: 4px; }
@@ -150,13 +513,13 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 .n-hikari { position: absolute; left: 0; top: 0; width: 100%; height: 100%; clip-path: circle(0px at var(--x, 50%) var(--y, 30%)); }
 .n-hikari.n-on { clip-path: circle(var(--r, 900px) at var(--x, 50%) var(--y, 30%)); transition: clip-path 1.1s .035s cubic-bezier(.45, 0, .5, 1); }
 .n-wa.n-on { clip-path: circle(calc(var(--r, 900px) + 12px) at var(--x, 50%) var(--y, 30%)); transition-delay: 0s; }
-.n-wa::before { content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: #FFE29A; clip-path: var(--kiri); }
+.n-wa::before { content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: #FFE29A; }
 .n-hikari.n-ima { transition: none; }
 
 /* 表紙 */
 .n-cover { align-items: center; justify-content: center; padding: 26px 22px 26px 34px; background: var(--c); color: var(--m); }
-.n-cover::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5.5%; background: rgba(0, 0, 0, .2); }
-.n-cover::after { content: ""; position: absolute; left: 9%; right: 4%; top: 3%; bottom: 3%; border: 3px solid var(--f); }
+.n-se { position: absolute; left: 0; top: 0; bottom: 0; width: 5.5%; background: rgba(0, 0, 0, .2); }
+.n-waku { position: absolute; left: 9%; right: 4%; top: 3%; bottom: 3%; border: 3px solid var(--f); }
 .n-dai { flex: none; position: relative; z-index: 1; margin-bottom: 7%; padding: .42em .7em; background: var(--f); font-size: 26px; font-size: clamp(22px, 7vw, 31px); line-height: 1.2; letter-spacing: .08em; text-indent: .08em; white-space: nowrap; }
 .n-cover > img { width: 76%; aspect-ratio: 1 / 1; object-fit: contain; }
 .n-a1 { --c: #1C2840; --f: #3A4A68; --m: #DCE3F0; }
@@ -167,7 +530,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 .n-hon { position: relative; height: 76%; aspect-ratio: 78 / 92; margin: 0 12px 0 0; margin-left: max(0px, 164px - 40vw); background: #8A7F68; box-shadow: 3px 2px 0 #F3EAD6, 4px 3px 0 #B7A98B, 7px 5px 0 #F3EAD6, 8px 6px 0 #B7A98B, 11px 8px 0 #F3EAD6, 12px 9px 0 #B7A98B, 15px 11px 0 #F3EAD6, 16px 12px 0 #B7A98B; transition: box-shadow .9s; }
 .n-usui { box-shadow: 3px 2px 0 #F3EAD6, 4px 3px 0 #B7A98B, 7px 5px 0 #F3EAD6, 8px 6px 0 #B7A98B, 11px 8px 0 #F3EAD6, 12px 9px 0 #B7A98B; }
 .n-hon .n-cover { padding: 8px 5px 8px 12px; clip-path: none; }
-.n-hon .n-cover::after { border-width: 2px; }
+.n-hon .n-waku { border-width: 2px; }
 .n-hon .n-dai { font-size: 16px; padding: .3em .25em; letter-spacing: 0; text-indent: 0; }
 
 /* 紙を選ぶ、並べる */
@@ -175,14 +538,15 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
 .n-guide { flex: none; padding: 0 18px 8px; color: #F3EFE6; font-size: 17px; line-height: 1.5; text-align: center; text-wrap: balance; }
 .n-list { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 2px 12px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
 .n-cards { margin: auto 0; display: flex; flex-direction: column; gap: 7px; }
-.n-card { --h: clamp(68px, (100vh - 214px) / var(--n, 5) - 7px, 98px); position: relative; flex: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--h); padding: 0 0 0 7px; background: #35405F; color: #EEF1F9; line-height: 1.4; text-align: left; clip-path: var(--kiri); transition: transform .13s ease-in; }
+.n-card { --h: clamp(68px, (100vh - 214px) / var(--n, 5) - 7px, 98px); position: relative; flex: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--h); padding: 0 0 0 7px; background: #35405F; color: #EEF1F9; line-height: 1.4; text-align: left; clip-path: var(--kiri); }
 @supports (height: 1svh) { .n-card { --h: clamp(68px, (100svh - 214px) / var(--n, 5) - 7px, 98px); } }
 .n-card:active { background: #3E4A6D; }
 .n-kami { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .n-kami img { flex: none; width: calc((var(--h) - 12px) * 1.3333); max-width: 104px; height: calc(var(--h) - 12px); max-height: 78px; object-fit: cover; }
 .n-tx { display: block; flex: 1; min-width: 0; font-size: 17px; }
 .n-tab { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: center; width: 33px; background: #51608A; color: #FFFFFF; font-size: 16px; line-height: 1; white-space: nowrap; writing-mode: vertical-rl; }
-.n-mekuri { transform: scaleY(.05); }
+.n-mekuri { z-index: 2; will-change: transform; }
+.n-teri { position: absolute; left: 0; right: 0; top: 0; bottom: 0; opacity: 0; pointer-events: none; }
 .n-sode { background: #28324F; }
 .n-sode .n-tx { padding-left: 12px; }
 .n-erabu .n-card { box-shadow: inset 0 0 0 4px var(--akari); }
@@ -284,9 +648,20 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
     const el = host.el, phrase = host.phrase;
     const calm = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const timers = new Set();
-    let dead = false;
+    let dead = false, brush = null, bare = false;
 
     styled();
+
+    // めくれる紙を描く道具。使えない端末では null
+    function brushed() {
+      if (calm || bare) return null;
+      if (brush && !brush.ok()) { brush.free(); brush = null; }
+      if (!brush) {
+        brush = easel();
+        if (brush) root.appendChild(brush.node); else bare = true;
+      }
+      return brush;
+    }
 
     function later(fn, ms) {
       const id = setTimeout(() => { timers.delete(id); if (!dead) fn(); }, calm ? Math.min(ms, 30) : ms);
@@ -302,6 +677,15 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         const t = later(done, 4000);
         Promise.all(names.map(load)).then(() => { cancel(t); if (!dead) done(); });
       });
+    }
+
+    // 画面に置いた絵が、写せるようになるまで待つ
+    function shown(nodes) {
+      const wait = [];
+      nodes.forEach(n => n.querySelectorAll("img").forEach(i => {
+        if (!i.complete) wait.push(new Promise(done => ["load", "error"].forEach(e => i.addEventListener(e, done, { once: true }))));
+      }));
+      return wait.length ? Promise.race([Promise.all(wait), new Promise(done => later(done, 1500))]) : null;
     }
 
     function pic(name, cls) {
@@ -364,7 +748,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
     /* ---------- 絵本を読む ---------- */
 
     function face(kids, bright, cls) {
-      return el("div", { class: "n-face " + (bright ? "n-akarui" : "n-kurai") + (cls || "") }, kids);
+      return el("div", { class: "n-face " + (bright ? "n-akarui" : "n-kurai") + (cls || "") }, kids, el("i", { class: "n-nodo" }));
     }
 
     function words(lines, cls) {
@@ -377,8 +761,11 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
     function cover(after) {
       const i = after ? 1 : 0;
       return el("div", { class: "n-face n-cover n-" + art.color[i] },
-        el("span", { class: "n-dai" }, after ? book.titleAfter : book.titleBefore), pic(art.cover[i]));
+        el("i", { class: "n-se" }), el("span", { class: "n-dai" }, after ? book.titleAfter : book.titleBefore), pic(art.cover[i]), el("i", { class: "n-waku" }));
     }
+
+    // 表紙の内側
+    function lining(after) { return el("div", { class: "n-sheet" }, face([], after, " n-mikaeshi")); }
 
     function lastPage(first) {
       const late = first ? "n-ato" : null;
@@ -400,7 +787,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
           warm(1 + i / (book.answer.length - 1));
           timer = later(finish, now ? 30 : 1300);
         }
-        let timer = later(() => run(false), 1000);
+        let timer = later(() => run(false), 800);
         return () => { cancel(timer); run(true); };
       };
     }
@@ -415,100 +802,316 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       return () => { ids.forEach(cancel); parts.forEach(n => n.classList.add("n-deta")); finish(); };
     }
 
+    // 読む順のページ。back は紙の裏で、めくると左のページになる
     // after: 明るい話か　first: 解けてすぐの1回目か
     function pagesOf(after, first) {
-      const list = first ? [] : [{ leaf: -1, pics: [art.cover[after ? 1 : 0]], make: () => cover(after) }];
+      const list = first ? [] : [{ cover: true, pics: [art.cover[after ? 1 : 0]], make: () => cover(after) }];
       (after ? book.answer : book.start).forEach((k, i) => {
         if (first) {
           list.push({
-            leaf: i, pics: art[k].slice(0, 2), then: shine(k, i),
+            pics: art[k].slice(0, 2), then: shine(k, i),
             make: () => [front(k, false), el("div", { class: "n-hikari n-wa" }), el("div", { class: "n-hikari" }, front(k, true))]
           });
-        } else list.push({ leaf: i, pics: [art[k][after ? 1 : 0]], make: () => front(k, after) });
-        list.push({ leaf: i, pics: [], make: () => behind(k, after) });
+        } else list.push({ pics: [art[k][after ? 1 : 0]], make: () => front(k, after) });
+        list.push({ back: true, pics: [], make: () => behind(k, after) });
       });
-      if (after) list.push({ leaf: 99, pics: [art.last], make: () => lastPage(first), then: first ? appear : null });
+      if (after) list.push({ pics: [art.last], make: () => lastPage(first), then: first ? appear : null });
       return list;
     }
 
-    // o.bright: 下の紙の色　o.label: 読み終えたときのボタン　o.done: 読み終えたあと　o.stay: 紙を押しても終わらない
+    function half(left) {
+      const under = [0, 1, 2].map(() => el("div", { class: "n-shita" }));     // 表紙、奥の紙、手前の紙
+      const slot = el("div", { class: "n-oku" }), kage = el("div", { class: "n-kage" });
+      return { left: left, under: under, slot: slot, kage: kage, node: el("div", { class: "n-half " + (left ? "n-hidari" : "n-migi") }, under, slot, kage) };
+    }
+
+    // o.after: 明るい話か　o.first: 解けてすぐの1回目か　o.label: 読み終えたときのボタン　o.done: 読み終えたあと　o.stay: 紙を押しても終わらない
     function read(pages, o) {
-      const stack = el("div", { class: "n-stack" + (o.bright ? " n-shiro" : "") },
-        [3, 2, 1].map(n => el("div", { class: "n-shita n-s" + n })));
-      const go = btn("めくる", () => next(true));
-      let at = 0, busy = true, rest = null, sheet = null, ended = false, since = 0;
+      const L = half(true), R = half(false), white = o.after && !o.first;
+      const stack = el("div", { class: "n-stack n-" + art.color[white ? 1 : 0] + (white ? " n-shiro" : "") }, L.node, R.node);
+      const go = btn("めくる", () => press(true));
+      const leaves = pages.filter(p => !p.back).length;
+      let at = 0, busy = true, rest = null, ended = false, since = 0;
+      let W = 0, H = 0, ox = 0, oy = 0;       // 絵本の大きさと、置いてある所
+      let next = null, hand = null, slid = false, strokes = 0;
+      let rate = 1, gone = 0, far = 0, more = false;     // ひとりでに動いている間の、速さ、時間、進み具合、続けてめくるか
 
-      function fresh(p) { return el("div", { class: "n-sheet" }, p.make()); }
+      function sheet(i) { const p = pages[i]; return p.node || (p.node = el("div", { class: "n-sheet" }, p.make())); }
+      function top(n) { const f = n.querySelectorAll(".n-face"); return f[f.length - 1]; }   // いま見えている面
 
-      function under() {
-        const left = new Set(pages.slice(at).map(p => p.leaf)).size - 1;
-        Array.from(stack.querySelectorAll(".n-shita")).forEach((n, i) => { n.style.opacity = 3 - i <= left ? 1 : 0; });
-        if (o.first && pages[at].leaf >= book.answer.length - 1) stack.classList.add("n-shiro");
+      // 何枚めくったところか
+      function turned(i) { return pages.slice(0, i + 1).filter(p => !p.back).length - (pages[i].back ? 0 : 1); }
+
+      // 下に重なった紙。左へめくった分だけ、右が減って左が増える
+      function pile(h, n, on) {
+        const k = Math.max(0, Math.min(n, 2)), d = h.left ? -4 : 4;
+        [k + 1, 2, 1].forEach((step, i) => {
+          h.under[i].style.transform = "translate(" + d * step + "px," + 4 * step + "px)";
+          h.under[i].style.opacity = on && (!i || k >= step) ? 1 : 0;
+        });
       }
+      function pileR(n) { pile(R, leaves - n - 1, true); }
+      function pileL(n) { const hard = pages[0].cover ? 1 : 0; pile(L, n - hard - 1, n >= hard); }
+
+      // 絵本の大きさと場所。画素の切れ目にそろえて、文字がにじまないようにする
+      function measure() {
+        const s = stack.style;
+        s.width = s.height = s.marginTop = s.alignSelf = "";
+        const a = stack.getBoundingClientRect(), b = holder.getBoundingClientRect(), c = root.getBoundingClientRect();
+        W = Math.floor(a.width); H = Math.floor(a.height); ox = Math.round(a.left - c.left); oy = Math.round(a.top - c.top);
+        s.width = W + "px"; s.height = H + "px"; s.alignSelf = "flex-start"; s.marginTop = oy - (b.top - c.top) + "px";
+      }
+
+      // c: 見ている所（0: 右のページ　1: 左のページ）
+      function place(c) {
+        const v = view(W, H, c);
+        lay(L.node, v, v.left, true);
+        lay(R.node, v, v.right, false);
+        L.kage.style.opacity = (.34 * (1 - c)).toFixed(3);
+        R.kage.style.opacity = (.34 * c).toFixed(3);
+        return v;
+      }
+
+      // 次にめくる紙の裏と、その下のページを、先に置いておく
+      function prepare() {
+        const p = pages[at];
+        if (p.back || at + 1 >= pages.length) return;
+        next = p.cover ? { back: lining(white), below: sheet(at + 1) } : { back: sheet(at + 1), below: pages[at + 2] ? sheet(at + 2) : lining(white) };
+        next.back.style.visibility = "hidden";
+        L.slot.appendChild(next.back);
+        R.slot.insertBefore(next.below, R.slot.firstChild);
+      }
+
+      function named(i) { go.textContent = i + 1 >= pages.length ? o.label : pages[i].back ? "つぎへ" : "めくる"; }
 
       function land() {
+        const p = pages[at];
         busy = false;
         since = Date.now();
-        const p = pages[at];
-        if (p.then) rest = p.then(sheet, () => { rest = null; since = Date.now(); });
+        stack.classList.remove("n-ugoki");
+        L.node.setAttribute("aria-hidden", String(!p.back));
+        R.node.setAttribute("aria-hidden", String(!!p.back));
+        if (o.first && turned(at) >= leaves - 2) {
+          R.node.classList.add("n-shiro");
+          stack.classList.remove("n-" + art.color[0]);
+          stack.classList.add("n-" + art.color[1]);
+        }
+        prepare();
+        if (p.then) rest = p.then(p.node, () => { rest = null; since = Date.now(); });
         // 次の絵を、先に読みこんでおく
         pages.slice(at + 1, at + 4).forEach(q => q.pics.forEach(load));
+        if (more && !rest && at + 1 < pages.length) start(null);
+        more = false;
       }
 
-      async function turn() {
-        busy = true;
-        const from = pages[at], to = pages[at + 1];
-        if (to.pics.length) await ready(to.pics);
-        if (dead) return;
-        at += 1;
-        go.textContent = at + 1 < pages.length ? "めくる" : o.label;
-        if (from.leaf === to.leaf) {
-          // 同じ紙の裏
-          sheet.className = "n-sheet n-ura";
-          later(() => {
-            const n = fresh(to);
-            n.classList.add("n-omote");
-            stack.replaceChild(n, sheet);
-            sheet = n;
-            later(land, 190);
-          }, 170);
-        } else {
-          // 次の紙
-          const old = sheet;
-          sheet = fresh(to);
-          stack.insertBefore(sheet, old);
-          under();
-          old.classList.add("n-saru");
-          later(() => { old.remove(); land(); }, 430);
+      /* 紙を1枚めくる。t は、めくれた割合 */
+      function leaf(grip) {
+        const p = pages[at], n = turned(at), old = p.node, cover = !!p.cover, mine = ++strokes;
+        const back = next.back, below = next.below;
+        const shape = cover ? { soft: 0, lead: 0, thick: 5 } : { soft: .5, lead: grip, thick: 1 };
+        const gaze = t => (cover ? 0 : smooth((t - .22) / .54));      // めくれるのに合わせて、左のページへ目をうつす
+        const look = t => view(W, H, gaze(t));
+        const beside = cover ? null : L.slot.firstChild;              // いま左にあるページ
+        let drawn = 0, gl = brushed(), rigid = null;
+        if (gl) {
+          L.node.style.transform = "none";
+          try { gl.load([top(old), top(back), top(below), beside && top(beside)]); } catch (e) { gl = null; }
         }
+        if (!gl) {
+          // 紙をしならせられない端末では、板のように回す
+          rigid = [half(false), half(true)];
+          rigid.forEach((h, i) => {
+            const copy = (i ? back : old).cloneNode(true);
+            copy.style.visibility = "";
+            h.slot.appendChild(copy);
+            h.under.forEach(u => u.remove());
+            stack.appendChild(h.node);
+          });
+        }
+        pileR(n + 1);
+        const ends = [rim(look(0), 0, shape, .5), rim(look(1), 1, shape, .5)];
+
+        return {
+          span: cover ? 1250 : 1120,
+          pace: p => 1 - Math.pow(1 - p, cover ? 1.4 : 1.5),
+          move: t => {
+            const v = place(gaze(t));
+            if (gl) gl.draw(v, t, shape, ox, oy);
+            else {
+              const a = v.right + (v.left - v.right) * smooth(t), over = Math.cos(a) * v.far < (v.ax - v.spine) * Math.sin(a);
+              lay(rigid[0].node, v, a, false);
+              lay(rigid[1].node, v, a, true);
+              rigid[0].node.style.visibility = over ? "hidden" : "";
+              rigid[1].node.style.visibility = over ? "" : "hidden";
+              rigid[0].kage.style.opacity = rigid[1].kage.style.opacity = (.5 * Math.sin(Math.min(a, PI))).toFixed(3);
+            }
+            if (++drawn === (gl ? 3 : 1)) old.style.visibility = "hidden";
+          },
+          // 指が dx だけ動いたとき、紙のはしも同じだけ動くように、めくれる割合を決める
+          reach: (dx, q) => {
+            const to = ends[0] + dx * (ends[0] - ends[1]) / (W * .92);
+            let a = 0, b = 1;
+            for (let i = 0; i < 14; i++) { const m = (a + b) / 2; if (rim(look(m), m, shape, q) > to) a = m; else b = m; }
+            return (a + b) / 2;
+          },
+          end: ok => {
+            if (ok) {
+              Array.from(L.slot.children).forEach(x => { if (x !== back) x.remove(); });
+              back.style.visibility = "";
+              L.node.style.visibility = "";
+              old.remove();
+              pileL(n + 1);
+            } else pileR(n);
+            old.style.visibility = "";
+            if (rigid) rigid.forEach(h => h.node.remove());
+            // 下のページが出そろってから、描いた紙を消す
+            if (gl) requestAnimationFrame(() => requestAnimationFrame(() => { if (!dead && mine === strokes) gl.wipe(); }));
+          }
+        };
       }
 
-      function next(byButton) {
-        if (busy || ended) return;
+      /* 左のページから、右のページへ目をうつす */
+      function glance() {
+        return {
+          span: 620,
+          pace: smooth,
+          move: t => place(1 - t),
+          reach: dx => clamp(-dx / (W * .92)),
+          end: () => {}
+        };
+      }
+
+      // ひとりでに動く。from から to まで、ms かける。pace: 時間の割合から、進む割合を決める
+      function glide(m, from, to, ms, pace, then) {
+        let last = 0;
+        gone = far = 0;
+        rate = 1;
+        (function tick(now) {
+          if (dead) return;
+          if (now) { gone += (last ? Math.min(now - last, 40) : 8) * rate; last = now; }
+          far = calm ? 1 : Math.min(gone / ms, 1);
+          m.move(from + (to - from) * pace(far));
+          if (far < 1) requestAnimationFrame(tick); else then();
+        })(0);
+      }
+
+      // 指についていく。離したら、最後までめくるか、元にもどす
+      function pull(m, h) {
+        let t = 0, last = 0;
+        (function tick(now) {
+          if (dead) return;
+          const gap = last ? Math.max(0, Math.min(now - last, 40)) : 8;     // はじめの1こまは、時刻が前後することがある
+          last = now;
+          t += (m.reach(h.dx, h.q) - t) * (1 - Math.exp(-gap / 24));
+          m.move(t);
+          if (!h.up) { requestAnimationFrame(tick); return; }
+          const ok = h.v < -.25 || (t > .4 && h.v < .2), left = ok ? 1 - t : t;
+          const ms = (ok ? 300 : 240) + left * (ok ? m.span * .62 : 420);
+          const push = Math.abs(m.reach(h.dx + h.v * 16, h.q) - m.reach(h.dx, h.q)) / 16 * ms / Math.max(left, .05);
+          if (ok) named(at + 1);
+          // 離したときの速さのまま、続きを動く
+          const v = (h.v < 0) === ok ? Math.min(push, 2.4) : 0;
+          glide(m, t, ok ? 1 : 0, ms, p => smooth(p) + v * p * (1 - p) * (1 - p), () => settle(m, ok));
+        })(performance.now());
+      }
+
+      function settle(m, ok) {
+        m.end(ok);
+        if (ok) at += 1;
+        measure();
+        place(pages[at].back ? 1 : 0);
+        if (ok) { land(); return; }
+        stack.classList.remove("n-ugoki");
+        busy = false;
+      }
+
+      // h: 指で引いたとき。ボタンや紙を押したときは null
+      async function start(h) {
+        busy = true;
+        gone = far = 0;
+        more = false;
+        const p = pages[at], need = pages[at + 1].pics.concat(!p.back && pages[at + 2] ? pages[at + 2].pics : []);
+        if (need.length) await ready(need);
+        if (!p.back) await shown([p.node, next.back, next.below]);
+        if (dead) return;
+        measure();
+        stack.classList.add("n-ugoki");
+        const m = p.back ? glance() : leaf(h ? Math.max(-1, Math.min((h.q - .4) / .35, 1)) * .16 : .15);
+        if (h) { pull(m, h); return; }
+        named(at + 1);
+        glide(m, 0, 1, m.span, m.pace, () => settle(m, true));
+      }
+
+      function press(byButton) {
+        if (ended) return;
+        // 動いている間に押すと、早く進む。終わりぎわなら、続けて次をめくる
+        if (busy) { if (gone > 260) { rate = 2.2; more = more || far > .5; } return; }
         if (rest) { const f = rest; rest = null; f(); return; }
-        if (at + 1 < pages.length) turn();
+        if (at + 1 < pages.length) start(null);
         else if ((byButton || !o.stay) && Date.now() - since > HOLD) { ended = true; o.done(); }
       }
 
-      const holder = el("div", { class: "n-book", on: { click: () => next(false) } }, stack);
-      // 左へはらっても、めくれる
-      let sx = null, sy = 0;
-      holder.addEventListener("touchstart", e => {
-        const t = e.touches[0];
-        sx = e.touches.length === 1 ? t.clientX : null;
-        sy = t.clientY;
-      }, { passive: true });
-      holder.addEventListener("touchend", e => {
-        if (sx === null) return;
-        const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
-        sx = null;
-        if (dx < -40 && Math.abs(dx) > Math.abs(dy) * 1.4) next(false);
-      }, { passive: true });
+      // 2本の指で広げて見ている間は、引くと紙ではなく画面が動くようにする
+      const eye = window.visualViewport;
+      function zoomed() { return !!eye && eye.scale > 1.05; }
+      if (eye) eye.addEventListener("resize", function look() {
+        if (dead || !stack.isConnected) eye.removeEventListener("resize", look);
+        else holder.style.touchAction = zoomed() ? "auto" : "";
+      });
 
-      sheet = fresh(pages[0]);
-      stack.appendChild(sheet);
-      under();
+      const holder = el("div", { class: "n-book", on: { click: () => { if (slid) slid = false; else press(false); } } }, stack);
+      holder.addEventListener("pointerdown", e => {
+        slid = false;
+        if (!e.isPrimary || e.button || zoomed() || (hand && hand.on)) return;
+        const b = stack.getBoundingClientRect();
+        hand = { id: e.pointerId, x: e.clientX, y: e.clientY, q: clamp((e.clientY - b.top) / b.height), dx: 0, v: 0, on: false, up: false, log: [] };
+      });
+      holder.addEventListener("pointermove", e => {
+        const h = hand;
+        if (!h || e.pointerId !== h.id || h.up) return;
+        const dx = e.clientX - h.x;
+        if (!h.on) {
+          if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - h.y) * 1.2) return;
+          slid = true;
+          h.on = true;
+          if (dx > 0 || busy || ended || rest || at + 1 >= pages.length) { h.late = dx < 0 && !busy; return; }
+          h.x = e.clientX;
+          try { holder.setPointerCapture(h.id); } catch (x) { /* なくても動く */ }
+          h.pulls = true;
+          start(h);
+          return;
+        }
+        h.dx = Math.min(0, dx);
+        h.log.push([e.timeStamp, h.dx]);
+        if (h.log.length > 6) h.log.shift();
+      });
+      const leave = e => {
+        const h = hand;
+        if (!h || e.pointerId !== h.id) return;
+        const a = h.log[0], b = h.log[h.log.length - 1];
+        if (a && b[0] > a[0] && e.timeStamp - b[0] < 90) h.v = (b[1] - a[1]) / (b[0] - a[0]);
+        h.up = true;
+        hand = null;
+        if (h.late && h.dx < -40) press(false);      // 紙を動かせない所では、押したのと同じ
+      };
+      holder.addEventListener("pointerup", leave);
+      holder.addEventListener("pointercancel", leave);
+
+      window.addEventListener("resize", function fit() {
+        if (dead || !stack.isConnected) window.removeEventListener("resize", fit);
+        else if (!busy) { measure(); place(pages[at].back ? 1 : 0); }
+      });
+
+      R.slot.appendChild(sheet(0));
+      if (pages[0].cover) L.node.style.visibility = "hidden"; else L.slot.appendChild(lining(white));
+      if (o.first) L.node.classList.add("n-shiro");
+      pileL(turned(0));
+      pileR(turned(0));
+      named(0);
       put(el("div", { class: "n-yomu" }, holder, el("div", { class: "foot" }, go)));
+      brushed();
+      measure();
+      place(0);
       later(land, 250);
     }
 
@@ -535,8 +1138,8 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       function card(k) {
         let turned = false, moving = false;
         const paper = el("span", { class: "n-kami" });
-        const tab = el("span", { class: "n-tab" });
-        const n = el("button", { type: "button", class: "n-card", "data-k": k, on: { click: () => (picking ? give() : flip()) } }, paper, tab);
+        const tab = el("span", { class: "n-tab" }), light = el("i", { class: "n-teri" });
+        const n = el("button", { type: "button", class: "n-card", "data-k": k, on: { click: () => (picking ? give() : flip()) } }, paper, tab, light);
 
         function fill() {
           paper.textContent = "";
@@ -546,11 +1149,27 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
           n.classList.toggle("n-sode", turned);
         }
 
+        // 紙を裏返す。下のはしが手前に持ち上がり、上へ回って、裏が出る
         function flip() {
           if (moving) return;
+          if (calm) { turned = !turned; fill(); return; }
+          let from = 0, over = false;
           moving = true;
           n.classList.add("n-mekuri");
-          later(() => { turned = !turned; fill(); n.classList.remove("n-mekuri"); moving = false; }, 135);
+          requestAnimationFrame(function tick(now) {
+            if (dead) return;
+            from = from || now - 12;
+            const p = Math.min((now - from) / 440, 1), a = PI * smooth(Math.pow(p, .86)), up = Math.sin(a);
+            if (!over && a > PI / 2) { over = true; turned = !turned; fill(); }
+            n.style.transform = "perspective(1000px) translateZ(" + (14 * up).toFixed(2) + "px) rotateX(" + ((over ? a - PI : a) * 180 / PI).toFixed(2) + "deg)";
+            // 上を向いた面は明るく、下を向いた面は暗く
+            light.style.background = over ? "#080C1C" : "#FFFFFF";
+            light.style.opacity = (up * (over ? .6 : .26)).toFixed(3);
+            if (p < 1) { requestAnimationFrame(tick); return; }
+            n.style.transform = light.style.opacity = "";
+            n.classList.remove("n-mekuri");
+            moving = false;
+          });
         }
 
         // 紙が、謎の動物のところへ飛んでいく
@@ -675,7 +1294,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         if (r.good) {
           pose([MATE.glad], "n-pyon");
           say("");
-          later(() => read(pagesOf(true, true), { first: true, label: "つぎへ", done: wake }), 1300);
+          later(() => read(pagesOf(true, true), { after: true, first: true, label: "つぎへ", done: wake }), 1300);
           return;
         }
         pose([r.eaten ? MATE.glad : MATE.spit], "n-pyon");
@@ -757,7 +1376,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
       mood("yume");
       hiru.style.transition = "none";
       warm(2);
-      read(pagesOf(true, false), { bright: true, label: host.label, done: () => host.back(), stay: true });
+      read(pagesOf(true, false), { after: true, label: host.label, done: () => host.back(), stay: true });
     } else {
       mood("heya");
       [art.cover[0]].concat(book.start.map(k => art[k][0])).forEach(load);
@@ -772,6 +1391,7 @@ html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; }
         dead = true;
         timers.forEach(clearTimeout);
         timers.clear();
+        if (brush) brush.free();
         box.classList.remove("n-game");
       }
     };
