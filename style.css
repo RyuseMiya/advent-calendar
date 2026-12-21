@@ -248,6 +248,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .item { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; width: calc((100% - 16px) / 3); min-height: 70px; }
 .item .plate { flex: none; width: 54px; width: clamp(50px, 8.2svh, 64px); aspect-ratio: 1 / 1; padding: 4px; clip-path: var(--kiri); }
 .item-name { max-width: 6.4em; margin-top: 3px; font-size: 16px; line-height: 1.2; text-align: center; text-wrap: balance; }
+.item-name { word-break: normal; }
+.item-name .words { word-break: keep-all; }
 .item:active .plate { background: #4A5E7D; }
 .item-used .plate { background: var(--yoru-fukai); }
 .item-used img { opacity: .28; }

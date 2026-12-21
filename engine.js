@@ -347,11 +347,31 @@
     });
   }
 
+  // 読点や句点までのひと続きが長くて、行を変えてよい所が1つも無いときは、まん中に近い「て」「と」などのあとに1つだけ作る
+  function middle(parts, text) {
+    if (typeof parts === "string" || text.length < 16 || parts.some(p => p[0])) return parts;
+    let at = 0, best = -1, gap = Infinity;
+    parts.forEach((p, i) => {
+      at += p[1].length;
+      const rest = text.length - at, next = parts[i + 1];
+      if (next && /[てでとにを]$/.test(p[1]) && /^[^はもへをがにでとの、。」？！…ー]/.test(next[1]) && at >= 5 && rest >= 5 && Math.abs(at - rest) < gap) { gap = Math.abs(at - rest); best = i + 1; }
+    });
+    if (best > 0) parts[best][0] = el("wbr");
+    return parts;
+  }
+
+  // 品物の名前は、言葉の切れ目で行を変える。5文字より長い言葉があるときは、ふつうに折り返す
+  function words(text) {
+    const parts = cutter ? Array.from(cutter.segment(text), s => s.segment) : [];
+    if (parts.length < 2 || parts.some(p => p.length > 5)) return text;
+    return el("span", { class: "words" }, parts.map((p, i) => [i ? el("wbr") : null, p]));
+  }
+
   // 言葉の途中で行が変わらないように、読点や句点の切れ目で分けておく。\n の所では必ず行を変える
   function phrase(text) {
     return text.split("\n").map((line, i) => [
       i ? el("br") : null,
-      (line.match(/[^、。]+[、。」]*/g) || []).map(x => el("span", { class: "ph" }, soft(x)))
+      (line.match(/[^、。]+[、。」]*/g) || []).map(x => el("span", { class: "ph" }, middle(soft(x), x)))
     ]);
   }
 
@@ -700,7 +720,7 @@
     // 品物と枠をならべる。note は、品物の上に出す相棒からの一言
     function lay(note) {
       const cards = items.map(it => el("button", { type: "button", class: "item", on: { click: () => put(it.id) } },
-        el("span", { class: "plate" }, itemArt(it.id)), el("span", { class: "item-name" }, it.name)));
+        el("span", { class: "plate" }, itemArt(it.id)), el("span", { class: "item-name" }, words(it.name))));
       const frames = slots.map((id, i) => el("button", {
         type: "button", class: "slot", on: { click: () => { slots[i] = null; sync(); } }
       }));
