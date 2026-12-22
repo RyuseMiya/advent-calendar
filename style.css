@@ -199,6 +199,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .cell:nth-child(3n + 1) { background-color: #B18253; }
 .cell-open { background: var(--yoru-fukai); }
 .cell-art { width: 100%; height: 100%; }
+/* 言葉のいらない日。開く時刻が来ると、小さく光る */
+.cell-glow { z-index: 1; color: var(--shu-fukai); box-shadow: 0 0 0 3px var(--akari2), 0 0 10px 4px rgba(240, 176, 74, .75); }
 
 .ask { padding: 22px 16px 20px; }
 .ask label { display: block; margin-bottom: 8px; }
@@ -237,6 +239,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
   position: relative; margin: -4px 12px 0; padding: 12px 17px;
   background: var(--yuki); color: var(--sumi); line-height: 1.6; clip-path: var(--kiri);
 }
+/* 昔の出来事のお題。紙の上に、小さく「思い出」 */
+.lead-tag { display: block; width: max-content; margin: 0 0 6px; padding: 0 10px; border: 2px solid currentColor; color: var(--ita); font-size: 16px; line-height: 1.6; letter-spacing: .2em; }
 .page-past .story { padding-bottom: 14px; }
 .page-past .lead:last-of-type { margin-top: 0; margin-bottom: 12px; }
 .aside { padding: 18px 24px; padding: clamp(8px, 10svh - 46px, 18px) 24px; text-align: center; font-size: 17px; }
@@ -363,6 +367,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .sheet h2 { padding: 0 4px 12px; font-size: 19px; text-align: center; }
 .sheet-foot { position: sticky; bottom: 0; padding: 10px 0 calc(14px + env(safe-area-inset-bottom)); background: var(--yuki); }
 .sheet .btn { width: 100%; }
+.which { padding: 2px 4px 14px; }
 .faces { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .face { display: flex; flex-direction: column; align-items: center; min-height: 96px; padding: 6px 2px 8px; border: 3px solid transparent; font-size: 16px; line-height: 1.25; }
 .face-art { flex: none; width: 60px; height: 60px; margin-bottom: 5px; object-fit: cover; }

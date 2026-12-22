@@ -86,6 +86,10 @@ window.CONFIG = {
     wait: "雪が、しずかに降っている。",
     storm: "吹雪で、街がよく見えない。少し待ってから、もう一度見てみよう。",
 
+    pickMain: "さわがしい",
+    pickMainGo: "見に行く",
+    pickBook: "絵本",
+
     boardEmpty: "まだ何も貼られていない。",
     metEmpty: "まだ、だれにも会っていない。",
     giftEmpty: "まだ、何ももらっていない。"

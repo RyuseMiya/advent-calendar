@@ -7,7 +7,7 @@
   const KEY = "botasuke-no-hako";
 
   // この画面で扱える、特別なしかけの名前。その日のデータの needs と照らし合わせる
-  const KNOWS = [];
+  const KNOWS = ["ocha"];
 
   /* ---------- 言葉 ---------- */
 
@@ -63,9 +63,10 @@
     return [];
   }
 
-  // 品物の絵。相棒だけは、ファイル名にIDを使わない
+  // 品物の絵。人の名前のIDは、ファイル名に使わない
+  const ALIAS = { aibou: "0", ryuse: "1" };
   function itemImage(id) {
-    return "img/i-" + (id === "aibou" ? "0" : id) + ".svg";
+    return "img/i-" + (ALIAS[id] || id) + ".svg";
   }
 
   window.Machi = { norm: norm, judge: judge, helpFor: helpFor, itemImage: itemImage, knows: KNOWS };
@@ -105,7 +106,7 @@
   let writable = true;
 
   function blank() {
-    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {}, cleared: {}, stars: 0 };
+    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {}, cleared: {}, stars: 0, stage: {} };
   }
 
   function read() {
@@ -267,8 +268,9 @@
     return list;
   }
 
+  // 品物は、お題ごとに決めてあればそれを、無ければその日の5個を使う
   function itemsOf(h) {
-    return days().find(d => d.happenings.indexOf(h) >= 0).items;
+    return h.items || days().find(d => d.happenings.indexOf(h) >= 0).items;
   }
 
   // これまでに会った相手と、その絵
@@ -537,6 +539,21 @@
     const places = C.places.map(p => {
       const h = marks.find(m => m.place === p.id);
       const here = games.filter(x => x.place === p.id);
+      // 同じ日のものは、ひとまとまり（絵本の1冊目と2冊目など）
+      const groups = [];
+      here.forEach(x => { const g = groups.find(g => g[0].day === x.day); if (g) g.push(x); else groups.push([x]); });
+      const reps = groups.map(g => g.find(x => !over(x)) || g[g.length - 1]);
+      if (reps.length > 1) {
+        // 絵本、本編、ゲームのどれにするか、押したときに選ぶ
+        const ask = reps.some(x => !over(x));
+        const pick = () => choose(p, h, reps);
+        if (h && ask) extra.push(el("button", {
+          type: "button", class: "spot spot-ask", style: at([p.box[0], p.box[1], 56, 56]), "aria-label": p.name + " ？",
+          on: { click: pick }
+        }, el("span", { class: "hatena" }, "？")));
+        return el("button", { type: "button", class: "spot", style: at(p.box), on: { click: pick } },
+          h ? el("span", { class: "bang" }, "！") : ask ? el("span", { class: "hatena" }, "？") : null, el("span", { class: "tag" }, p.name));
+      }
       const q = here.find(x => !over(x)) || here[here.length - 1];
       const ask = q && !over(q);
       // お題と同じ場所のときは、「？」だけを別のボタンにする
@@ -569,6 +586,27 @@
     return first && "d" + first.day;
   }
 
+  // ひとつの場所で、どれを遊ぶかを選ぶ。本編のお題と、日ごとのサブクエスト
+  function choose(p, h, reps) {
+    const go = f => { closeSheet(); deeper(f); };
+    const list = [];
+    if (h) list.push(tile({
+      image: h.imageBefore, mark: el("span", { class: "bang" }, "！"), name: W.pickMain || "さわがしい", go: W.pickMainGo || "見に行く",
+      play: () => go(() => showEvent(h))
+    }));
+    reps.forEach(q => {
+      const done = over(q), book = !!q.past;
+      list.push(tile({
+        image: done && book ? q.past.image : q.image,
+        mark: done ? null : el("span", { class: "hatena" }, "？"),
+        name: q.pick ? q.pick.name : book ? (W.pickBook || "絵本") : p.name,
+        go: q.pick ? q.pick.go : book ? (done ? "読み返す" : "ひらく") : "遊ぶ",
+        play: () => go(() => showSide(q))
+      }));
+    });
+    openSheet(p.name, el("div", { class: "memory-list which" }, list));
+  }
+
   // 地図の見え方を表すしるし。変わっていなければ描き直さない
   let seen = "";
   function view() {
@@ -581,7 +619,7 @@
     await gather();
     const w = norm(word);
     const all = days().concat(C.days.filter(n => held[n]).map(n => held[n]));
-    const hit = all.find(d => [d.code.main].concat(d.code.also || []).some(c => norm(c) === w));
+    const hit = all.find(d => d.code && [d.code.main].concat(d.code.also || []).some(c => norm(c) === w));
     if (hit) {
       change(d => { if (!d.opened[hit.day]) d.opened[hit.day] = Date.now(); });
       return { day: hit };
@@ -617,13 +655,24 @@
       }
     }
 
-    const cells = C.days.map(n => {
-      const d = openedDays().find(x => x.day === n);
+    // 言葉のいらない日は、開く時刻が来ると引き出しが光り、押すだけで開く
+    const loose = n => days().find(x => x.day === n && !x.code && !save.opened[n]);
+
+    function unseal(d) {
+      change(s => { if (!s.opened[d.day]) s.opened[d.day] = Date.now(); });
+      if (!renew(d.day)) showGift(d, true);
+    }
+
+    function cell(n) {
+      const d = openedDays().find(x => x.day === n), f = !d && loose(n);
       return d
         ? el("button", { type: "button", class: "cell cell-open", "aria-label": n + "日 " + d.gift.name, on: { click: () => showGift(d, false, showBox) } },
             picture(d.gift.image, "cell-art"))
-        : el("button", { type: "button", class: "cell", on: { click: () => input.focus() } }, String(n));
-    });
+        : f ? el("button", { type: "button", class: "cell cell-glow", on: { click: () => unseal(f) } }, String(n))
+          : el("button", { type: "button", class: "cell", on: { click: () => input.focus() } }, String(n));
+    }
+
+    const cells = C.days.map(cell);
 
     paint("box",
       bar("木箱", "地図へ", home),
@@ -632,6 +681,16 @@
         el("label", { for: "word" }, W.boxAsk),
         el("div", { class: "ask-row" }, input, el("button", { type: "submit", class: "btn" }, "開ける")),
         msg));
+
+    // 開く時刻を過ぎたのにまだ読みこんでいない日があれば、読みこんでから光らせる
+    gather().then(() => {
+      if (screen !== "box") return;
+      cells.forEach((c, i) => {
+        if (c.classList.contains("cell-open") || c.classList.contains("cell-glow") || !loose(C.days[i])) return;
+        cells[i] = cell(C.days[i]);
+        c.replaceWith(cells[i]);
+      });
+    });
   }
 
   // 文を1つずつ足していく
@@ -678,6 +737,11 @@
   }
 
   /* ---------- ハプニング ---------- */
+
+  // お題の紙。昔の出来事のお題には、上に小さく「思い出」と書く
+  function lead(h) {
+    return el("p", { class: "lead" }, h.memory ? el("span", { class: "lead-tag" }, "思い出") : null, phrase(h.text));
+  }
 
   // 遊び方。初めてのときは自分から開き、そのあとはいつでも見られる
   function showRules(h, done) {
@@ -809,7 +873,7 @@
     paint("event",
       bar("", again ? "もどる" : "地図へ", again ? back : home, el("button", { type: "button", class: "back ask-rule", on: { click: () => showRules(h) } }, W.rule)),
       picture(h.imageBefore, "scene"),
-      el("p", { class: "lead" }, phrase(h.text)),
+      lead(h),
       work, bottom);
     preload([h.imageAfter]);
     begin();
@@ -871,7 +935,9 @@
         back: back || home,
         label: back ? "もどる" : "地図へ",
         el: el,
-        phrase: phrase
+        phrase: phrase,
+        stage: save.stage[q.key],
+        reach: n => change(s => { if (!(s.stage[q.key] >= n)) s.stage[q.key] = n; })
       });
     } catch (e) {
       showSide(q, true, back);
@@ -883,7 +949,7 @@
     const r = judge(h, save.solved[h.id].order || h.answers[0].order);
     paint("past",
       picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
-      el("p", { class: "lead" }, phrase(h.text)),
+      lead(h),
       el("div", { class: "story" }, r.lines.map(line => el("div", { class: "line" },
         el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, soft(line.text))))),
       el("p", { class: "lead" }, phrase(h.ending)),
