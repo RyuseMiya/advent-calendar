@@ -416,10 +416,12 @@
     if (o.vy >= 0) for (const l of ledges) {
       if (o.x + o.w > l.x && o.x < l.x + l.w && before <= l.y + .01 && o.y + o.h >= l.y) { o.y = l.y - o.h; o.vy = 0; o.ground = true; }
     }
-    // 下り坂では、足もとに吸いつける
+    // 下り坂では、足もとに吸いつける。足もとの足場がいくつかあるときは、いちばん高いものに乗せる
+    // （低いほうに乗せると、高い足場にめりこみ、次のこまで横へ押し出されてしまう）
     if (was && !o.ground && o.vy >= 0) {
       const probe = { x: o.x, y: o.y + 2, w: o.w, h: o.h };
-      const s = solids.find(q => overlap(probe, q) && q.y >= o.y + o.h - .01);
+      let s = null;
+      for (const q of solids) if (overlap(probe, q) && q.y >= o.y + o.h - .01 && (!s || q.y < s.y)) s = q;
       if (s) { o.y = s.y - o.h; o.vy = 0; o.ground = true; }
     }
   }
