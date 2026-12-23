@@ -7,7 +7,7 @@
   const KEY = "botasuke-no-hako";
 
   // この画面で扱える、特別なしかけの名前。その日のデータの needs と照らし合わせる
-  const KNOWS = ["ocha"];
+  const KNOWS = ["ocha", "kutsushita"];
 
   /* ---------- 言葉 ---------- */
 
@@ -300,7 +300,16 @@
     if (marks.length) return marks[0].call || W.noisy.replace("○○", placeName(marks[0].place));
     if (days().some(d => !save.opened[d.day])) return W.boxReady;
     const last = openedDays().pop();
-    return last && today() <= last.day ? W.done : W.quiet;
+    return last && today() <= last.day ? last.done || W.done : W.quiet;
+  }
+
+  // 場所を押したときの文。お題が解けると変わる場所がある
+  function idleOf(p) {
+    let text = p.idle;
+    openedDays().forEach(d => d.happenings.forEach(h => {
+      if (h.idle && h.idle[p.id] && save.solved[h.id]) text = h.idle[p.id];
+    }));
+    return text;
   }
 
   // その日の分が終わって、初めて地図に出たときだけ、先に見せる文のある日
@@ -563,7 +572,7 @@
       }, el("span", { class: "hatena" }, "？")));
       return el("button", {
         type: "button", class: "spot", style: at(p.box),
-        on: { click: e => (h ? deeper(() => showEvent(h)) : q ? deeper(() => showSide(q)) : tell(e.currentTarget, p.idle)) }
+        on: { click: e => (h ? deeper(() => showEvent(h)) : q ? deeper(() => showSide(q)) : tell(e.currentTarget, idleOf(p))) }
       }, h ? el("span", { class: "bang" }, "！") : ask ? el("span", { class: "hatena" }, "？") : null, el("span", { class: "tag" }, p.name));
     });
 
@@ -708,8 +717,16 @@
   }
 
   // かぎかっこでくくった文は、紙に書いたメモとして見せる
+  function isMemo(line) { return /^「[^」]*」$/.test(line); }
+
   function letter(line, plain) {
-    return el("p", { class: /^「[^」]*」$/.test(line) ? "memo-line" : plain }, phrase(line));
+    return el("p", { class: isMemo(line) ? "memo-line" : plain }, phrase(line));
+  }
+
+  // 解いたあとの、相棒のひとこと。書いたメモのときは、紙で見せる
+  function beside(h) {
+    if (!h.beside) return null;
+    return isMemo(h.beside) ? el("div", { class: "letter scrap" }, letter(h.beside)) : partner(phrase(h.beside));
   }
 
   function showGift(d, fresh, back) {
@@ -857,7 +874,7 @@
         return paint("ending",
           picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
           el("p", { class: "lead" }, phrase(h.ending)),
-          partner(h.beside && phrase(h.beside)),
+          beside(h),
           foot(button("もどる", back)));
       }
       const known = h.meets && met().some(m => m.id === h.meets.id);
@@ -865,7 +882,7 @@
       paint("ending",
         picture(h.imageAfter, "scene", h.meets ? h.meets.name : ""),
         el("p", { class: "lead" }, phrase(h.ending)),
-        partner(h.beside && phrase(h.beside)),
+        beside(h),
         el("p", { class: "aside" }, h.meets && !known ? W.newPage.replace("○○", h.meets.name) : W.newPicture),
         foot(button("地図へ", home)));
     }
@@ -953,7 +970,7 @@
       el("div", { class: "story" }, r.lines.map(line => el("div", { class: "line" },
         el("span", { class: "plate" }, itemArt(line.item)), el("p", {}, soft(line.text))))),
       el("p", { class: "lead" }, phrase(h.ending)),
-      partner(h.beside && phrase(h.beside)),
+      beside(h),
       foot(button("もどる", back)));
   }
 

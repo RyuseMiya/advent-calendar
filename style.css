@@ -221,6 +221,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--akari); out
 .letter p { padding: 5px 0; scroll-margin-bottom: 104px; }
 .letter .tale { padding: 8px 2px; }
 .letter .memo-line { margin: 8px 0; padding: 12px 18px; background: var(--yuki); color: var(--sumi); clip-path: var(--kiri); }
+/* 絵の下の文のあとに見つかる、1枚のメモ。少しかたむいている */
+.scrap { padding: 8px 30px 0; }
+.scrap .memo-line { margin: 4px 0; padding: 10px 18px 12px; line-height: 1.6; transform: rotate(-1.1deg); }
 
 /* ---------- ハプニング ---------- */
 
