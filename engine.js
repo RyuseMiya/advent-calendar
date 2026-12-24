@@ -7,7 +7,7 @@
   const KEY = "botasuke-no-hako";
 
   // この画面で扱える、特別なしかけの名前。その日のデータの needs と照らし合わせる
-  const KNOWS = ["ocha", "kutsushita"];
+  const KNOWS = ["ocha", "kutsushita", "negai"];
 
   /* ---------- 言葉 ---------- */
 
@@ -106,7 +106,7 @@
   let writable = true;
 
   function blank() {
-    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {}, cleared: {}, stars: 0, stage: {} };
+    return { intro: false, opened: {}, solved: {}, tried: {}, guess: {}, memo: {}, heard: {}, cleared: {}, stars: 0, stage: {}, final: {} };
   }
 
   function read() {
@@ -147,6 +147,9 @@
     if (d.needs && KNOWS.indexOf(d.needs) < 0) { held[d.day] = d; stale = true; }
     else data[d.day] = d;
   };
+
+  // お題のかわりに、5人の中身をえらぶ日。集め方は、ほかの日と同じ
+  window.registerFinal = d => { d.final = true; window.registerDay(d); };
 
   function fetchOnce(n) {
     return new Promise(done => {
@@ -296,6 +299,8 @@
   }
 
   function status() {
+    const f = finale();
+    if (f) return save.final.end ? f.endText : W.noisy.replace("○○", placeName(f.place));
     const marks = active();
     if (marks.length) return marks[0].call || W.noisy.replace("○○", placeName(marks[0].place));
     if (days().some(d => !save.opened[d.day])) return W.boxReady;
@@ -359,8 +364,11 @@
   }
 
   // 読点や句点までのひと続きが長くて、行を変えてよい所が1つも無いときは、まん中に近い「て」「と」などのあとに1つだけ作る
-  function middle(parts, text) {
-    if (typeof parts === "string" || text.length < 16 || parts.some(p => p[0])) return parts;
+  function middle(parts, text, near) {
+    if (typeof parts === "string" || parts.some(p => p[0])) return parts;
+    const only = near ? parts.findIndex(p => p[1] === "だけ") : -1;
+    if (only > 0 && parts[only + 1]) parts[only + 1][0] = el("wbr");
+    if (text.length < 16 || parts.some(p => p[0])) return parts;
     let at = 0, best = -1, gap = Infinity;
     parts.forEach((p, i) => {
       at += p[1].length;
@@ -379,10 +387,14 @@
   }
 
   // 言葉の途中で行が変わらないように、読点や句点の切れ目で分けておく。\n の所では必ず行を変える
-  function phrase(text) {
-    return text.split("\n").map((line, i) => [
+  // near は、流れ星の夜の文。短い書き出し（「まだ、」など）は、1行に残らないように長い次の言葉とつなげ、せりふは行のはじめから出す
+  function phrase(text, near) {
+    return (near ? text.replace(/。「/g, "。\n「") : text).split("\n").map((line, i) => [
       i ? el("br") : null,
-      (line.match(/[^、。]+[、。」]*/g) || []).map(x => el("span", { class: "ph" }, middle(soft(x), x)))
+      (line.match(/[^、。]+[、。」]*/g) || []).reduce((a, x) => {
+        if (near && a.length && a[a.length - 1].length < 4 && x.length > 14) a[a.length - 1] += x; else a.push(x);
+        return a;
+      }, []).map(x => el("span", { class: "ph" }, middle(soft(x), x, near)))
     ]);
   }
 
@@ -545,7 +557,10 @@
 
     const games = quests();
     const extra = [];
+    const f = finale();
     const places = C.places.map(p => {
+      if (f && f.place === p.id) return el("button", { type: "button", class: "spot", style: at(p.box), on: { click: () => deeper(() => showFinal(f)) } },
+        save.final.end ? null : el("span", { class: "bang" }, "！"), el("span", { class: "tag" }, p.name));
       const h = marks.find(m => m.place === p.id);
       const here = games.filter(x => x.place === p.id);
       // 同じ日のものは、ひとまとまり（絵本の1冊目と2冊目など）
@@ -576,7 +591,7 @@
       }, h ? el("span", { class: "bang" }, "！") : ask ? el("span", { class: "hatena" }, "？") : null, el("span", { class: "tag" }, p.name));
     });
 
-    const doors = { box: showBox, note: () => showNote("met"), board: showBoard };
+    const doors = { box: showBox, note: () => { noteFrom = null; showNote("met"); }, board: showBoard };
     const gates = C.gates.map(g => el("button", {
       type: "button", class: "spot spot-gate", style: at(g.box),
       on: { click: () => deeper(doors[g.id]) }
@@ -591,6 +606,7 @@
 
     marks.forEach(h => preload([h.imageBefore, h.imageAfter]));
     games.forEach(q => preload([over(q) && q.past ? q.past.scene : q.image]));
+    if (f) preload([f.scenes.all.image, f.scenes.lone.image]);
     seen = view();
     return first && "d" + first.day;
   }
@@ -974,6 +990,243 @@
       foot(button("もどる", back)));
   }
 
+  /* ---------- 流れ星の夜 ---------- */
+
+  // 進みぐあいは save.final に覚えておく。
+  //   met 集まる場面を見た ／ pick えらんだ相手 ／ miss ひとりでには入れない相手 ／ back 元に戻った相手
+  //   found ボタ助が見つかった ／ end 結末を最後まで見た
+  function finale() { return openedDays().find(d => d.final) || null; }
+
+  function person(id) { return C.people.find(p => p.id === id) || null; }
+
+  // もう元に戻った人は、えらべない
+  function freeOf(f) {
+    const back = save.final.back || {};
+    return f.choices.filter(c => !f.targets.some(t => back[t] && f.truth[t] === c));
+  }
+
+  // まだ戻っていない相手に、いま入っている中身。空きは ""。
+  // えらんだ内容を先に入れ、まだ触っていない相手には、ノートの予想を入れる。ノートで同じ人が重なっている分は、入れない
+  function picks(f) {
+    const back = save.final.back || {}, mine = save.final.pick || {}, miss = save.final.miss || {};
+    const free = freeOf(f), left = f.targets.filter(t => !back[t]), out = {};
+    const hope = t => { const g = save.guess[t]; return free.indexOf(g) >= 0 && (miss[t] || []).indexOf(g) < 0 ? g : ""; };
+    left.forEach(t => { out[t] = free.indexOf(mine[t]) >= 0 ? mine[t] : ""; });
+    const taken = left.map(t => out[t]).filter(Boolean);
+    left.forEach(t => {
+      const g = mine[t] === undefined && hope(t);
+      if (g && taken.indexOf(g) < 0 && left.filter(x => hope(x) === g).length === 1) out[t] = g;
+    });
+    return out;
+  }
+
+  // 降る星の数。集めた星のかけらの分だけ増える
+  function starCount() { return 5 + 8 * save.stars; }
+
+  // 空の絵に、流れ星を重ねる。sky は星が見えてよい所、n は本数、big はまっすぐ落ちてくる大きな星
+  function sora(scene, n, big) {
+    const rain = el("div", { class: "ame" + (n === 1 ? " ame-one" : ""), "aria-hidden": "true", style: { clipPath: "polygon(" + scene.sky + ")" } });
+    const part = v => v - Math.floor(v);
+    for (let i = 0; i < n; i++) {
+      const slow = 3.6 + 2.2 * part(i * .381966 + .2);
+      const at = n === 1 ? [.3, .5] : [part(.32 + i * .7548777), part(.14 + i * .5698403)];
+      rain.appendChild(el("i", { style: {
+        left: (at[0] * 104 - 12).toFixed(1) + "%", top: (scene.top + at[1] * (scene.low - scene.top)).toFixed(1) + "%", width: (17 + 13 * part(i * .618034 + .5)).toFixed(1) + "%",
+        animationDuration: n === 1 ? "" : slow.toFixed(2) + "s", animationDelay: n === 1 ? "" : (-slow * part(i * .7320508 + .05)).toFixed(2) + "s"
+      } }));
+    }
+    return el("div", { class: "sora" + (scene.tall ? " sora-tall" : "") },
+      el("div", { class: "sora-in" }, picture(scene.image, "sora-art"), rain, big ? picture("img/d24-9.svg", "sora-big") : null));
+  }
+
+  // 絵と、1つずつの文。同じ絵が続くあいだは、絵をそのままにして、文だけを変える。
+  // もう結末まで見たあとは、途中で地図へ戻れるようにする
+  function showTales(pages, after) {
+    const above = el("div", {});
+    const text = el("div", { role: "status" });
+    const bottom = foot();
+    let now = "", page = null;
+
+    function show(i) {
+      const p = pages[i], scene = p.scene || { image: p.image, plain: true };
+      const mark = p.white ? "white" : [scene.image, p.stars, !!p.big].join();
+      if (p.on) p.on();
+      if (mark !== now) {
+        above.textContent = "";
+        if (!p.white) add(above, scene.plain ? picture(scene.image, "sora-plain") : sora(scene, p.stars || 0, p.big));
+        now = mark;
+      }
+      page.classList.toggle("tale-white", !!p.white);
+      text.textContent = "";
+      add(text, el("p", { class: "tale" }, phrase(p.text, true)));
+      bottom.textContent = "";
+      add(bottom, button(p.label || "つぎへ", () => (i + 1 < pages.length ? show(i + 1) : after())));
+      window.scrollTo(0, 0);
+    }
+
+    preload(pages.map(p => p.image || (p.scene && p.scene.image)).filter(Boolean));
+    paint("tale", save.final.end ? bar("", "地図へ", home) : null, above, text, bottom);
+    page = root.querySelector(".page");
+    show(0);
+  }
+
+  // みんなが集まっている絵。gone は、もう元に戻った相手。飛んでいった相手は、もう描かない
+  function crowd(f, gone) {
+    const s = f.scenes;
+    return s.left && gone.indexOf(s.left.after) >= 0 ? Object.assign({}, s.all, { image: s.left.image }) : s.all;
+  }
+
+  function showFinal(f) {
+    if (save.final.end || save.final.found) return showEnding(f);
+    if (save.final.met) return showPick(f);
+    const pages = f.gather.map(t => ({ text: t, scene: f.scenes.all }));
+    if (save.stars > 0) pages.push({ text: f.starText, scene: f.scenes.all });
+    showTales(pages, () => showPick(f));
+  }
+
+  // 5人の中身をえらぶ
+  function showPick(f) {
+    if (!save.final.met) change(d => { d.final.met = Date.now(); });
+    const back = save.final.back || {};
+    const left = f.targets.filter(t => !back[t]);
+    const alone = left.length === 1;
+    const list = el("div", { class: "pairs" });
+    const born = Date.now();
+    // 前の画面の「つぎへ」を続けて押しただけでは、願わない
+    const go = button("流れ星に願う", () => { if (Date.now() - born > 500) wish(f); }, "btn-go");
+
+    function draw() {
+      const now = picks(f);
+      list.textContent = "";
+      add(list, f.targets.map(t => {
+        const face = f.faces[t], who = person(back[t] ? f.truth[t] : now[t]);
+        const art = [picture(who ? who.image : "img/p0.svg", "pick-art"), el("span", {}, who ? who.name : "まだ\u200bわからない")];
+        return el("div", { class: "pair" },
+          el("div", { class: "pair-who" }, picture(face.image, "pair-art"), el("span", {}, face.name)),
+          back[t]
+            ? el("div", { class: "real" }, art)
+            : el("button", { type: "button", class: "pick" + (who ? "" : " pick-none"), "aria-label": face.name + "の中身 " + (who ? who.name : "まだわからない"), on: { click: () => ask(t) } }, art));
+      }));
+      go.disabled = left.some(t => !now[t]);
+    }
+
+    // 同じ人は1回だけ。ほかの相手に入っている人をえらぶと、前の相手のほうが空く
+    function ask(t) {
+      const now = picks(f);
+      openSheet(f.faces[t].name + "の中身は？", el("div", { class: "faces" }, freeOf(f).map(id => {
+        const p = person(id), by = left.find(x => x !== t && now[x] === id);
+        return el("button", {
+          type: "button", class: "face" + (now[t] === id ? " face-on" : "") + (by ? " face-used" : ""), "aria-pressed": String(now[t] === id),
+          on: { click: () => { put(t, id); closeSheet(); draw(); } }
+        }, picture(p.image, "face-art"), el("span", {}, p.name), by ? picture(f.faces[by].image, "face-by") : null);
+      })));
+    }
+
+    function put(t, id) {
+      const now = picks(f);
+      change(d => {
+        const pick = d.final.pick = d.final.pick || {};
+        left.forEach(x => { if (x !== t && now[x] === id) pick[x] = ""; });
+        pick[t] = id;
+      });
+    }
+
+    paint("pick",
+      bar("", "地図へ", home, el("button", { type: "button", class: "back ask-rule", on: { click: () => { noteFrom = () => showPick(f); showNote("met"); } } }, "ノート")),
+      sora(alone ? f.scenes.lone : crowd(f, f.targets.filter(t => back[t])), 0),
+      el("p", { class: "lead" }, phrase(alone ? f.lastOneText : f.askText)),
+      list, foot(go));
+    preload(f.restore.reduce((a, r) => a.concat(r.images), []));
+    draw();
+  }
+
+  // 流れ星に願う。ボタ助以外の4人を先に調べ、全員が戻ってから、ボタ助の結果を見せる
+  function wish(f) {
+    const now = picks(f), back = Object.assign({}, save.final.back), lone = f.scenes.lone;
+    const last = f.targets.find(t => !f.restore.some(r => r.id === t));
+    const four = f.targets.filter(t => t !== last);
+    const ahead = four.every(t => back[t]);
+    const right = t => now[t] === f.truth[t];
+    const pages = f.wishText.map(t => ({ text: t, scene: ahead ? lone : crowd(f, four.filter(t => back[t])), stars: 1 }));
+    // 合わなかった相手は、空に戻して、えらび直してもらう。いまのノートの予想も、ひとりでには入れない（答えを教えたように見えるため）
+    const forget = list => change(d => {
+      d.final.miss = d.final.miss || {};
+      list.forEach(t => { delete d.final.pick[t]; d.final.miss[t] = (d.final.miss[t] || []).concat(now[t], save.guess[t] || []); });
+    });
+    const again = (text, scene, list) => {
+      pages.push({ text: text, scene: scene, stars: starCount(), label: "もう一度考える", on: () => forget(list) });
+      showTales(pages, () => showPick(f));
+    };
+
+    change(d => { d.final.pick = Object.assign({}, d.final.pick, now); });
+    f.restore.filter(r => !back[r.id] && right(r.id)).forEach(r => r.text.forEach((t, i) => pages.push({
+      text: t, image: r.images[Math.min(i, r.images.length - 1)],
+      on: i === r.text.length - 1 ? () => change(d => { d.final.back = d.final.back || {}; d.final.back[r.id] = Date.now(); }) : null
+    })));
+    const wrong = four.filter(t => !back[t] && !right(t));
+    if (wrong.length) return again(f.retryText, crowd(f, four.filter(t => wrong.indexOf(t) < 0)), wrong);
+    if (!ahead) pages.push({ text: f.lastOneText, scene: lone, stars: starCount() });
+    if (!right(last)) return again(f.lastRetryText, lone, [last]);
+    showTales(pages, () => showEnding(f));
+  }
+
+  // 結末。1つずつ進む
+  function showEnding(f) {
+    if (!save.final.found) change(d => { d.final.found = Date.now(); });
+    const n = starCount();
+    const page = (text, name) => (name === "white" ? { text: text, white: true } : { text: text, scene: f.scenes[name === "big" ? "lone" : name], stars: n, big: name === "big" });
+    const last = f.epilogue.length - 1;
+    preload([f.scenes.found.image, f.scenes.sky.image, "img/d24-9.svg", C.intro[0].image]);
+    showTales(f.reveal.map((t, i) => page(t, f.revealAt[i])),
+      () => showMemos(f,
+        () => showTales([{ text: f.wishesText, image: C.intro[0].image }],
+          () => showWishes(f,
+            () => showTales(f.epilogue.slice(0, last).map((t, i) => page(t, f.epilogueAt[i])),
+              () => showLast(f, f.epilogue[last], n))))));
+  }
+
+  // ボタ助のメモ。もらった物の文と、解いたあとの紙から、その人が読んだものだけを集める
+  function showMemos(f, next) {
+    const list = [];
+    openedDays().forEach(d => {
+      d.gift.text.filter(isMemo).forEach(t => list.push(t));
+      d.happenings.forEach(h => { if (save.solved[h.id] && h.beside && isMemo(h.beside)) list.push(h.beside); });
+    });
+    paint("memos",
+      save.final.end ? bar("", "地図へ", home) : null,
+      el("h1", { class: "memos-name" }, f.memosTitle),
+      el("div", { class: "letter memos" }, list.map(t => letter(t))),
+      el("div", { class: "slow-next" }, button("つぎへ", next)));
+  }
+
+  function showWishes(f, next) {
+    const half = (image, name, text) => el("div", { class: "negai" }, picture(image, "negai-art"), el("div", {}, el("h2", {}, name), el("p", {}, phrase(text, true))));
+    paint("wishes",
+      save.final.end ? bar("", "地図へ", home) : null,
+      el("div", { class: "negai-list" }, f.wishes.map((w, i) => {
+        const t = f.targets[i], face = f.faces[t];
+        return el("div", { class: "negai-pair" }, half(person(f.truth[t]).image, w.a, w.aWish), half(face.real || face.image, w.b, w.bWish));
+      })),
+      el("div", { class: "slow-next" }, button("つぎへ", next)));
+  }
+
+  // 最後の1行だけ、画面のまん中に大きく出す。「つぎへ」を続けて押しても通りすぎないように、ボタンは少しあとから出す
+  function showLast(f, text, n) {
+    if (!save.final.end) change(d => { d.final.end = Date.now(); });
+    const born = Date.now();
+    paint("last", sora(f.scenes.sky, n), el("p", { class: "last-text", role: "status" }, phrase(text)),
+      foot(button("地図へ", () => { if (Date.now() - born > 1500) home(); })));
+  }
+
+  // 結末を見たあと、ノートに出す本当の中身。入れ替わった相手どうしを、両方から引ける
+  function trueSelf(id) {
+    const f = finale();
+    if (!f || !save.final.end) return null;
+    if (f.truth[id]) return person(f.truth[id]);
+    const t = f.targets.find(x => f.truth[x] === id);
+    return t ? f.faces[t] : null;
+  }
+
   /* ---------- ノート ---------- */
 
   // 予想に選べる相手。街の人と、これまでに会った相手
@@ -994,11 +1247,13 @@
     return p ? p.image : m.pics[0].image;
   }
 
+  let noteFrom = null;     // ノートをとじたあとに戻る画面。無ければ、地図へ戻る
+
   function showNote(tab, y) {
     const tabs = [["met", "会った相手"], ["gifts", "もらった物"], ["town", "街の人"], ["again", "思い出"]];
     const body = { met: noteMet, gifts: noteGifts, town: noteTown, again: noteAgain }[tab]();
     paint("note",
-      bar("ノート", "地図へ", home),
+      noteFrom ? bar("ノート", "もどる", noteFrom) : bar("ノート", "地図へ", home),
       el("div", { class: "tabs" }, tabs.map(t => el("button", {
         type: "button", class: "tab" + (t[0] === tab ? " tab-on" : ""), "aria-pressed": String(t[0] === tab),
         on: { click: () => showNote(t[0]) }
@@ -1028,6 +1283,7 @@
       }
 
       const last = m.pics.filter(p => p.event).pop();
+      const real = trueSelf(m.id);
       label();
       return el("article", { class: "card" },
         el("div", { class: "pics" + (m.pics.length > 1 ? " pics-many" : "") }, m.pics.map(p => el("button", {
@@ -1043,6 +1299,7 @@
         }, picture(p.image)))),
         el("h2", {}, m.name),
         last ? el("p", { class: "card-text" }, phrase(last.event.ending)) : null,
+        real ? el("div", { class: "row" }, el("span", { class: "row-name" }, "本当の中身"), el("div", { class: "real" }, picture(real.image, "pick-art"), el("span", {}, real.name))) : null,
         el("div", { class: "row" }, el("span", { class: "row-name" }, "中身の予想"), pick),
         el("label", { class: "row" }, el("span", { class: "row-name" }, "メモ"),
           el("input", {
